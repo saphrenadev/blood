@@ -30,6 +30,7 @@ public). It sits alongside complementary checks:
 | `binsec -checkct` (`tools/binsec`) | Static/symbolic on release ELF | Exhaustive over all secret bit patterns for fixed public lengths; catches compiler-introduced branches and DSE-removed wipes |
 | `ctgrind` / Valgrind (`tools/ctgrind`) | Dynamic taint on full runs | Secret-dependent branches/addresses across larger/varied runtime inputs and full library flows |
 | `dudect` | Empirical timing | Microarchitectural leakage outside the abstract ISA model (e.g., frequency/port effects) |
+| [SAW BLAKE3](../verify/blake3/README.md) | Symbolic execution of normalized LLVM | All-input equivalence of the single-block compression functions to a scalar Cryptol model |
 | Wycheproof / BoGo | Functional & protocol vectors | Mathematical, edge-case, and handshake correctness |
 
 ### Model assumptions

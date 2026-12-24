@@ -1,0 +1,52 @@
+import "Blake3.cry";
+prove_print z3 {{ emptyVector /\ fullVector }};
+prove_print z3 {{ gArithmetic }};
+mod <- llvm_load_module "blake3.bc";
+
+let input n size alignment = do {
+  let ty = llvm_array size (llvm_int 32);
+  x <- llvm_fresh_var n ty;
+  p <- llvm_alloc_aligned alignment ty;
+  llvm_points_to p (llvm_term x);
+  return (x,p);
+};
+
+// Prove each lane implements the scalar G before using G as an
+// uninterpreted function when checking the round wiring.
+let lane n = input n 4 16;
+let quarter = do {
+  (a,ap) <- lane "a";
+  (b,bp) <- lane "b";
+  (c,cp) <- lane "c";
+  (d,dp) <- lane "d";
+  (x,xp) <- lane "x";
+  (y,yp) <- lane "y";
+  llvm_execute_func [ap,bp,cp,dp,xp,yp];
+  let rows = {{ transpose [g aa bb cc dd xx yy | aa <- a | bb <- b | cc <- c | dd <- d | xx <- x | yy <- y] }};
+  llvm_points_to ap (llvm_term {{ rows@0 }});
+  llvm_points_to bp (llvm_term {{ rows@1 }});
+  llvm_points_to cp (llvm_term {{ rows@2 }});
+  llvm_points_to dp (llvm_term {{ rows@3 }});
+  llvm_points_to xp (llvm_term x);
+  llvm_points_to yp (llvm_term y);
+  llvm_return (llvm_term {{ 0 : [8] }});
+};
+
+let compression size project = do {
+  out <- llvm_alloc (llvm_array size (llvm_int 32));
+  (v,vp) <- input "cv" 8 4;
+  (m,mp) <- input "block" 16 4;
+  t <- llvm_fresh_var "counter" (llvm_int 64);
+  l <- llvm_fresh_var "length" (llvm_int 32);
+  f <- llvm_fresh_var "flags" (llvm_int 32);
+  llvm_execute_func [out,vp,mp,llvm_term t,llvm_term l,llvm_term f];
+  llvm_points_to out (llvm_term (project {{ compress v m t l f }}));
+  llvm_points_to vp (llvm_term v);
+  llvm_points_to mp (llvm_term m);
+};
+
+g4 <- llvm_verify mod "blood$std.hash.g4_mix$631731f7e07ccaf3973a43019f977c2f" [] false quarter z3;
+let wiring = unint_z3 ["g"];
+cv <- llvm_verify mod "blood$std.hash.compress_cv$044c737de39cc1f6b58f14d8e3705260" [g4] false (compression 8 (\r -> {{ take`{8} r }})) wiring;
+core <- llvm_verify mod "blood$std.hash.compress_core$6ddc9428bc0c2082cd611fb0728d8c3a" [g4] false (compression 16 (\r -> r)) wiring;
+print "Verified BLAKE3 compression (8 and 16 words)";

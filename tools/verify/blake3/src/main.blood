@@ -1,0 +1,59 @@
+/// Verify the checkout's BLAKE3 compression functions in a fresh workspace.
+namespace verify_blake3
+
+priv const TOOL: str = "tools/verify/blake3"
+
+priv fn run(dir: str, program: str, args: [str]) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    std.sys.in_dir(mut cmd, dir)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let result = std.sys.Process.run_status(cmd)?
+    if result.stderr.len() > 0 { std.sys.Stdio.eprintln(result.stderr) }
+    if result.stdout.len() > 0 { std.sys.Stdio.write_out(result.stdout)? }
+    if !(result.status is std.sys.Exit.Code { code: 0 }) {
+        if program == "timeout" {
+            if result.status is std.sys.Exit.Code { code: 124 } { fail std.sys.io(.TimedOut, "SAW") }
+            fail std.sys.io(.Invalid, "SAW rejected the proof")
+        }
+        fail std.sys.io(.Invalid, "$program exited unsuccessfully")
+    }
+    if program == "timeout" && !result.stdout.contains("Verified BLAKE3 compression (8 and 16 words)") {
+        fail std.sys.io(std.sys.IoKind.Invalid, "missing SAW verdict")
+    }
+}
+
+priv fn verify() needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "/tmp/blood-blake3-${std.sys.Process.pid()}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    run(".", "cp", ["-R", "std", "$TOOL/harness", "$TOOL/Blake3.cry", "$TOOL/verify.saw", dir.clone()])?
+    std.sys.Fs.write_atomic("$dir/workspace.blood", "Workspace { members: [\"std\", \"harness\"] }\n")?
+    run(dir, "env", ["BLOOD_STD_STORE=0", "BLOOD_DB=$dir/.blood/store-main", "blood", "build", "blake3_proof.main", "--emit", "ir", "-o", "ir"])?
+    let files = std.sys.Fs.list("$dir/ir")?
+    let args: Vec<str> = ["-o", "all.bc"]
+    for file in files {
+        if file.name.ends_with(".ll") && !file.name.ends_with("-rt.ll") { args.push("ir/${file.name}") }
+    }
+    run(dir, "llvm-link-18", args)?
+    run(dir, "llvm-extract-18", ["--recursive", "--rfunc=std[.]hash[.]compress_(cv|core)", "all.bc", "-o", "compression.bc"])?
+    run(dir, "opt-18", ["-passes=function(sroa,scalarizer,early-cse,dce)", "-scalarize-load-store", "compression.bc", "-o", "blake3.bc"])?
+    run(dir, "sha256sum", ["std/hash.blood", "blake3.bc", "Blake3.cry", "verify.saw"])?
+    run(dir, "timeout", ["180", "saw", "--detect-vacuity", "--summary-format=pretty", "--summary=proof.md", "verify.saw"])?
+    run(dir, "cat", ["proof.md"])?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess } {
+        match (try verify()) {
+            .Ok(_) => 0,
+            .Err(std.sys.IoError { kind: .Invalid, path }) => {
+                std.sys.Stdio.eprintln("BLAKE3 verification failed: $path")
+                1
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("BLAKE3 verification failed at $e")
+                1
+            },
+        }
+    }
+}

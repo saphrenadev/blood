@@ -1,0 +1,6 @@
+Package {
+    name: "blake3_proof"
+    src: "."
+    entry: "blake3_proof.main"
+    caps: [.Stdio]
+}

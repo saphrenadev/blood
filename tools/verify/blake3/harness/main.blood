@@ -1,0 +1,11 @@
+namespace blake3_proof
+
+// Keep the real private compression functions reachable in the LLVM export.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let h = std.hash.Blake3.new()
+    h.update([97u8, 98u8, 99u8])
+    let digest = h.finish()
+    let out: [u8; 64] = [0u8; 64]
+    h.finish_into(mut out)
+    std.sys.Stdio.write_out("${digest[0]} ${out[63]}\n")?
+}

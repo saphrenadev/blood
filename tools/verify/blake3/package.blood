@@ -1,0 +1,5 @@
+Package {
+    name: "verify_blake3"
+    src: "src"
+    entry: "verify_blake3.main"
+}
