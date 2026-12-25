@@ -1,0 +1,50 @@
+/// Thin C-ABI wrappers. The proof executes everything below them, including
+/// the wrapper itself, from the release executable.
+namespace b3machine
+
+@export("b3m_hash")
+pub fn b3m_hash(msg: [u8], mut out: [u8]) -> u64 {
+    if out.len != 32u64 { return 0u64 }
+    let d: [u8; 32] = std.hash.blake3(msg)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}
+
+@export("b3m_keyed")
+pub fn b3m_keyed(key: [u8], msg: [u8], mut out: [u8]) -> u64 {
+    if key.len != 32u64 || out.len != 32u64 { return 0u64 }
+    let k: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { k[i] = key[i] }
+    let d: [u8; 32] = std.hash.blake3_keyed(k, msg)
+    std.mem.volatile_zero(mut k)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}
+
+@export("b3m_derive")
+pub fn b3m_derive(msg: [u8], mut out: [u8]) -> u64 {
+    if out.len != 32u64 { return 0u64 }
+    let d: [u8; 32] = std.hash.blake3_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context", msg)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}
+
+/// Two updates, then output of any length.
+@export("b3m_stream")
+pub fn b3m_stream(key: [u8], msg: [u8], split: u64, mut out: [u8]) -> u64 {
+    if key.len != 32u64 || split > msg.len { return 0u64 }
+    let k: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { k[i] = key[i] }
+    let h = std.hash.Blake3.keyed(k)
+    std.mem.volatile_zero(mut k)
+    h.update(msg[0..split]); h.update(msg[split..msg.len])
+    h.finish_into(mut out)
+    h.volatile_zero()
+    1u64
+}
+
+pub fn main() {
+    let m: [u8; 64] = [7u8; 64]; let o: [u8; 32] = [0u8; 32]
+    assert b3m_hash(m, mut o) == 1u64 && b3m_derive(m, mut o) == 1u64
+    assert b3m_keyed(m[0..32], m, mut o) == 1u64 && b3m_stream(m[0..32], m, 3u64, mut o) == 1u64
+}

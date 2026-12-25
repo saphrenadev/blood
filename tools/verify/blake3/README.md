@@ -8,15 +8,19 @@ between them is part of the trust boundary.
 
 The comparison is functional. It follows the implementation-to-specification
 approach described in [Apple's corecrypto write-up](https://security.apple.com/blog/formal-verification-corecrypto).
-It gives no assurance about cryptographic strength, functional correctness
-of final machine instructions, or other hash functions.
+It gives no assurance about cryptographic strength or other hash functions.
+[machine/](machine/README.md) separately checks the final instructions of a
+release build against the specification at fixed lengths.
 
 Constant-time behavior is a separate check on x86-64 machine code. The
 `blake3_*` targets in [tools/binsec](../../binsec/README.md) show that no
 branch, address or division operand depends on a secret key or message. They
 cover fixed public lengths up to 18,433 bytes, including the 4-, 8- and
 16-lane batches, streaming fallback and unaligned streaming. That build uses
-baseline SSE2. Erasure is checked there for one 32-byte partial block.
+baseline SSE2. The [machine check](machine/README.md) shows the same for the
+default AVX2 build at the lengths it covers. BINSEC checks erasure for one
+32-byte partial block. The machine check measures what is left in memory at
+every covered length, and **wiping is incomplete for longer keyed input**.
 
 ## Run
 
@@ -159,10 +163,10 @@ the meaning assigned to matched operations, live-prefix abstractions,
 and the mathematical interpretation of bounded arithmetic are human-written.
 The parser and translator are trusted. The Dafny proof verifies the generated
 model. Its generalization to arbitrary lengths and the correspondence of
-that model to Cryptol require this review. Only the LLVM cases above are
-checked against compiled code directly. There is no single mechanized
-refinement from every possible execution of a production binary to the
-reference.
+that model to Cryptol require this review. Only the LLVM cases above and the
+[machine cases](machine/README.md) are checked against compiled code
+directly. There is no single mechanized refinement from every possible
+execution of a production binary to the reference.
 
 [LLVM export](src/llvm.blood) builds against the staged standard library
 with `BLOOD_STD_STORE=0`, links the non-runtime modules, and selects the

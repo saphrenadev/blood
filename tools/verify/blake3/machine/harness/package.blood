@@ -1,0 +1,7 @@
+/// Exported BLAKE3 entry points for the machine-code proof.
+Package {
+    name: "b3machine"
+    src: "."
+    entry: "b3machine.main"
+    ffi: Ffi { symbols: ["b3m_*"] }
+}
