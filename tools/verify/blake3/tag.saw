@@ -1,0 +1,15 @@
+import "Derive.cry";
+// Scalarize directly for a tuple return. SROA would introduce an intermediate
+// poison aggregate that Crucible cannot evaluate, even if overwritten in full.
+tagMod <- llvm_load_module "tag.bc";
+tagG <- llvm_verify tagMod "blood$std.hash.g4_mix$631731f7e07ccaf3973a43019f977c2f" [] false quarter (w4_unint_bitwuzla []);
+let tagSpec = do {
+  (k,kp) <- keyInput "key";
+  a <- llvm_fresh_var "a" i64;
+  b <- llvm_fresh_var "b" i64;
+  c <- llvm_fresh_var "c" i64;
+  d <- llvm_fresh_var "d" i64;
+  llvm_execute_func [kp,llvm_term a,llvm_term b,llvm_term c,llvm_term d];
+  llvm_return (llvm_term {{ tag k a b c d }});
+};
+tagProof <- llvm_verify tagMod "blood$std.hash.blake3_tag$aeaa252a6d104db4d70a4992d11f7c3d" [tagG] false tagSpec wiring;

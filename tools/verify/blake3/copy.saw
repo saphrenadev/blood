@@ -1,0 +1,27 @@
+// Bound the memory operation by splitting on both public byte counts.
+// Every input byte and every pre-existing byte (including slack) is fresh.
+let fitsSetup n count = do {
+  i <- llvm_fresh_var "blocks" i64;
+  t <- llvm_fresh_var "counter" i64;
+  d <- llvm_fresh_var "depth" i64;
+  (h,hp) <- mutableState n i t d true;
+  (bytes,p) <- exactInput count;
+  llvm_execute_func [hp,p,llvm_term count];
+  llvm_points_to hp (llvm_term {{ fill h (bytes#zero) count }});
+  done;
+};
+let fitsAt n count = llvm_verify mod "blood$std.hash.Blake3.update$726f105390f105263c5557230f059315" [] false (fitsSetup n count) z3;
+let offsets = {{ [0..64] : [65]Count }};
+let checkCopies n = do {
+  checks <- for (eval_list offsets) (\count ->
+    if eval_bool {{ count <= 64-n }} then do {
+      public <- fitsAt n count;
+      // fill_waiting_block is called on an empty buffer or to complete a
+      // partial block. Other short copies are inlined in Blake3.update.
+      if eval_bool {{ (n == 0) || (n+count == 64) }} then do {
+        helper <- fillAt n count;
+        return ();
+      } else return ();
+    } else return ());
+  print n;
+};

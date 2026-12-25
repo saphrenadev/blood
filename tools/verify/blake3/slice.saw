@@ -1,0 +1,6 @@
+let scratchType = llvm_struct_type [llvm_pointer i8,i64];
+let slice ptr nbytes = do {
+  p <- llvm_alloc scratchType;
+  llvm_points_to p (llvm_struct_value [ptr,llvm_term nbytes]);
+  return p;
+};

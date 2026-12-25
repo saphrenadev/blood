@@ -1,0 +1,60 @@
+namespace lift
+
+priv fn render(input: str, template: str) -> str fails { std.sys.IoError } {
+    let tree = match (try blood.parse(input)) {
+        .Ok(t) => t,
+        .Err(_) => fail std.sys.io(.Invalid, "unparseable fixture"),
+    }
+    let seen: Vec<str> = []
+    translate(tree, input, template, mut seen)?
+}
+
+test "guards are read from the current parse tree" {
+    let t = "@from f(n: u64)\n@bind n len\nif @{if} {\n@match eval take(n)\n@match end\n}\n@done\n"
+    let original = "fn f(n: u64) { if n < 64u64 { take(n) } }"
+    assert render(original, t)?.contains("if (len < 64) {")
+    assert render("fn f(n: u64) { if n <= 8 { take(n) } }", t)?.contains("if (len <= 8) {")
+    assert (try render("fn f(n: u32) { if n < 64 { take(n) } }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) { if n < 64 { take(0) } }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) { if n < 64 { take(n) } extra() }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) { if n < 64 { } take(n) }", t)) is .Err(_)
+    assert (try render(original, "$t$t")) is .Err(_)
+    assert (try render(original, "$t@unrecognized\n")) is .Err(_)
+}
+
+test "only contiguous low-bit masks and in-range shifts lower" {
+    let t = "@from f(n: u64) -> u64\n@bind n x\n@{eval}\n@done\n"
+    assert render("fn f(n: u64) -> u64 { n & 15 }", t)?.contains("(x % 16)")
+    assert render("fn f(n: u64) -> u64 { n >> 10 }", t)?.contains("(x / 1024)")
+    assert (try render("fn f(n: u64) -> u64 { n & 9 }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) -> u64 { n << 64 }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) -> u64 { other(n) }", t)) is .Err(_)
+    assert (try render("fn f(n: u64) -> u64 { n + unknown }", t)) is .Err(_)
+}
+
+test "shared captures must agree, resolve and be used" {
+    let src = "fn f() -> u64 { 4 }\nfn g() -> u64 { 4 }"
+    let t = "@from f() -> u64\n@save width eval\n@done\n@from g() -> u64\n@save width eval\n@done\n"
+    assert render(src, "$t%{width}\n")?.contains("\n4\n")
+    assert (try render("fn f() -> u64 { 4 }\nfn g() -> u64 { 8 }", "$t%{width}\n")) is .Err(_)
+    assert (try render(src, t)) is .Err(_)
+    assert (try render(src, "$t%{width} %{x}")) is .Err(_)
+    assert (try render(src, "@from f() -> u64\n@match eval 4")) is .Err(_)
+    assert (try render(src, "@from f() -> u64\n@done")) is .Err(_)
+    assert (try render(src, "@done")) is .Err(_)
+}
+
+test "target partition rejects platform-specific behavior outside the two schedules" {
+    let t = "@from f() -> bool\n@{eval}\n@done"
+    assert render("fn f() -> bool { std.os.target_os() == 3u8 }", t)?.contains("\nwasm\n")
+    assert render("fn f() -> bool { std.os.target_os() != 3u8 }", t)?.contains("\n(!wasm)\n")
+    assert (try render("fn f() -> bool { std.os.target_os() == 2u8 }", t)) is .Err(_)
+    assert (try render("fn f() -> bool { std.os.target_os() > 3u8 }", t)) is .Err(_)
+}
+
+test "while and compound increments are lowered from the parsed expression" {
+    let t = "@from f(n: u64)\n@bind n i\nwhile @{while}\nnew := @{set n}\n@match end\n@done"
+    let lowered = render("fn f(n: u64) { while n < 16 { n += 4u64 } }", t)?
+    assert lowered.contains("while (i < 16)") && lowered.contains("new := (i + 4)")
+    assert (try render("fn f(n: u64) { while n < 16 { n += 1 other() } }", t)) is .Err(_)
+}

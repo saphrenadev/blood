@@ -1,0 +1,27 @@
+import "Carry.cry";
+let carryFrom t d merges shift api = do {
+  xs <- llvm_fresh_var "stack" (llvm_array 54 cvType);
+  k <- llvm_fresh_var "key" cvType;
+  v <- llvm_fresh_var "chaining" cvType;
+  f <- llvm_fresh_var "mode" i32;
+  b <- llvm_fresh_var "buffer" (llvm_array 64 i8);
+  hp <- llvm_alloc stateType;
+  let h = {{ (0 : Count,0 : Count,t,d,xs,k,v,f,b) }};
+  llvm_points_to hp (llvm_struct_value [zero64,zero64,llvm_term t,llvm_term d,
+    llvm_term xs,llvm_term k,llvm_term v,llvm_term f,llvm_term b]);
+  (value,p) <- keyInput "incoming CV";
+  if api then do {
+    (loc,site) <- blameArgs;
+    llvm_execute_func [hp,p,llvm_term shift,loc,site];
+  } else llvm_execute_func [hp,p];
+  llvm_points_to hp (llvm_term {{ afterPush h value merges shift }});
+  done;
+};
+let carrySetup d merges shift api = do {
+  high <- llvm_fresh_var "counter upper bits" i64;
+  // At the largest carry the remaining high field is empty.
+  let t = if eval_bool {{ merges + shift == 53 }} then {{ incoming 0 merges shift }} else {{ incoming high merges shift }};
+  carryFrom t d merges shift api;
+};
+let pushAt d merges = llvm_verify mod "blood$std.hash.push_cv$48a31946fc5f1661cd7b329578088c92" [buildCV] true (carrySetup d merges {{0 : Count}} false) links;
+let subtreeAt d merges shift = llvm_verify mod "blood$std.hash.Blake3.push_subtree_cv$0f702d3965f05d2eb28e6679811d1018" [buildCV] true (carrySetup d merges shift true) links;

@@ -1,0 +1,47 @@
+import "Update.cry";
+let mutableState n i t d freshCV = do {
+  xs <- llvm_fresh_var "stack" (llvm_array 54 cvType);
+  k <- llvm_fresh_var "key" cvType;
+  v <- if freshCV then llvm_fresh_var "chaining" cvType else return k;
+  f <- llvm_fresh_var "mode" i32;
+  b <- llvm_fresh_var "buffer" (llvm_array 64 i8);
+  hp <- llvm_alloc stateType;
+  let h = {{ (n,i,t,d,xs,k,v,f,b) }};
+  llvm_points_to hp (llvm_struct_value [llvm_term n,llvm_term i,llvm_term t,llvm_term d,
+    llvm_term xs,llvm_term k,llvm_term v,llvm_term f,llvm_term b]);
+  return (h,hp);
+};
+let fillSetup n count = do {
+  i <- llvm_fresh_var "blocks" i64;
+  t <- llvm_fresh_var "counter" i64;
+  d <- llvm_fresh_var "depth" i64;
+  (h,hp) <- mutableState n i t d true;
+  (bytes,p) <- exactInput count;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [hp,p,llvm_term count,zero64,llvm_term count,loc,site];
+  llvm_points_to hp (llvm_term {{ fill h (bytes#zero) count }});
+  done;
+};
+let fillAt n count = llvm_verify mod "blood$std.hash.fill_waiting_block$82eb196123b7d8a1e3d766560636d178" [] false (fillSetup n count) z3;
+let absorbSetup i = do {
+  n <- llvm_fresh_var "buffered" i64;
+  t <- llvm_fresh_var "counter" i64;
+  d <- llvm_fresh_var "depth" i64;
+  (h,hp) <- mutableState n i t d true;
+  (bytes,p) <- byteInput "block" 64;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [hp,p,llvm_term {{64 : Count}},zero64,loc,site];
+  llvm_points_to hp (llvm_term {{ absorbed h bytes }});
+  done;
+};
+let absorbAt i = llvm_verify mod "blood$std.hash.absorb_block_at$87b99574c302b8afaf3b547b8b646bca" [rowsCV] false (absorbSetup i) links;
+let activeSetup n = do {
+  t <- llvm_fresh_var "counter" i64;
+  d <- llvm_fresh_var "depth" i64;
+  (h,hp) <- mutableState {{0 : Count}} {{0 : Count}} t d false;
+  (bytes,p) <- exactInput n;
+  llvm_execute_func [hp,p,llvm_term n];
+  llvm_points_to hp (llvm_term {{ active h (bytes#zero) n }});
+  done;
+};
+let activeAt n = llvm_verify mod "blood$std.hash.Blake3.update$726f105390f105263c5557230f059315" [rowsCV] false (activeSetup n) links;

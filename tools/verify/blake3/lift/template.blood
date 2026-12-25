@@ -1,0 +1,117 @@
+namespace lift
+
+priv struct Body {
+    name: str,
+    events: Vec<Event>,
+    cursor: u64,
+    names: Vec<Name>,
+}
+
+priv fn next(mut body: Body) -> Event fails { std.sys.IoError } {
+    if body.cursor >= body.events.len() {
+        fail std.sys.io(.Invalid, "no further statement in ${body.name}")
+    }
+    let e = body.events[body.cursor].clone()
+    body.cursor = body.cursor+1
+    e
+}
+
+priv fn expect(tree: blood.Surface, src: str, mut body: Body, want: str) fails { std.sys.IoError } {
+    let e = next(mut body)?
+    let got = match e.expr {
+        .Some(id) => "${e.tag} ${spelling(tree, src, id)}",
+        .None => e.tag.clone(),
+    }
+    if got != want { fail std.sys.io(.Invalid, "${body.name} expected '$want', got '$got'") }
+}
+
+priv fn operand(tree: blood.Surface, src: str, mut body: Body, tag: str) -> str fails { std.sys.IoError } {
+    let e = next(mut body)?
+    let .Some(id) = e.expr else { fail std.sys.io(.Invalid, "missing $tag expression") }
+    if tag == "partial?" && e.tag == "let at" {
+        let .If { cond, then_branch, else_branch: .Some(other) } = tree.exprs[id.index()].kind else {
+            fail std.sys.io(.Invalid, "expected conditional partial chunk")
+        }
+        if spelling(tree, src, then_branch) != "{ finish_partial_chunk(mut h, bytes) }" ||
+           spelling(tree, src, other) != "{ 0 }" {
+            fail std.sys.io(.Invalid, "partial chunk action changed")
+        }
+        return lower(tree, src, cond, body.names)?
+    }
+    if e.tag != tag { fail std.sys.io(.Invalid, "${body.name} expected $tag, got ${e.tag}") }
+    lower(tree, src, id, body.names)?
+}
+
+// Each slot consumes the next statement in the function. An action with a
+// proof rule (e.g. push_cv) must match its full call including argument
+// order. For a numeric expression or condition we emit the parsed value.
+priv fn translate(tree: blood.Surface, src: str, template: str, mut seen: Vec<str>) -> str fails { std.sys.IoError } {
+    let names = constants(tree)?
+    let saved: Vec<Name> = []
+    let out = std.text.Builder.with_capacity(template.len())
+    let body = Body { name: "", events: [], cursor: 0, names: [] }
+    for line in std.text.lines(template) {
+        let s = std.text.trim(line)
+        if s.starts_with("@from ") {
+            if body.name != "" { fail std.sys.io(.Invalid, "unclosed ${body.name}") }
+            let signature = s[6..s.len()].clone()
+            let end = std.text.find(signature, "(") ?? 0
+            if end == 0 { fail std.sys.io(.Invalid, "missing source signature $signature") }
+            let name = signature[0..end].clone()
+            for other in seen {
+                if name == other { fail std.sys.io(.Invalid, "duplicate proof template for $name") }
+            }
+            let events = events_for(tree, src, name, signature)?
+            if events.len() == 0 { fail std.sys.io(.Invalid, "empty function $name") }
+            body = Body { name: name.clone(), events, cursor: 0, names: names.clone() }
+            seen.push(name.clone())
+            out.push_str("  // Lowered from $name\n")
+        } else if s == "@done" {
+            if body.name == "" || body.cursor != body.events.len() {
+                fail std.sys.io(.Invalid, "unmatched statements in ${body.name} (${body.cursor} of ${body.events.len()})")
+            }
+            body.name = ""
+        } else if s.starts_with("@bind ") {
+            let args = std.text.split_whitespace(s)
+            if body.name == "" || args.len() != 3 { fail std.sys.io(.Invalid, "invalid binding $s") }
+            body.names.push(Name { source: args[1].clone(), target: args[2].clone() })
+        } else if s.starts_with("@const ") {
+            let name = s[7..s.len()].clone()
+            let expr = if name == "IV" { iv_bytes(tree)? } else { resolve(names, name)? }
+            saved.push(Name { source: "%{$name}", target: expr })
+        } else if s.starts_with("@save ") {
+            let j = std.text.find_from(s, " ", 6) ?? s.len()
+            if j <= 6 || j >= s.len() { fail std.sys.io(.Invalid, "invalid capture $s") }
+            let key = "%{${s[6..j]}}"
+            let expr = operand(tree, src, mut body, s[j+1..s.len()])?
+            if (try resolve(saved, key)) is .Ok(previous) {
+                if expr != previous { fail std.sys.io(.Invalid, "nonidentical shared expressions for $key") }
+            } else {
+                saved.push(Name { source: key.clone(), target: expr.clone() })
+            }
+        } else if s.starts_with("@match ") {
+            expect(tree, src, mut body, s[7..s.len()])?
+        } else if s.contains("@{") {
+            let i = std.text.find(line, "@{") ?? line.len()
+            let j = std.text.find_from(line, "}", i+2) ?? line.len()
+            if j >= line.len() || std.text.count(line, "@{") != 1 { fail std.sys.io(.Invalid, "invalid slot $s") }
+            let expr = operand(tree, src, mut body, line[i+2..j])?
+            out.push_str(line[0..i])
+            out.push_str(expr)
+            out.push_str(line[j+1..line.len()])
+            out.push_str("\n")
+        } else {
+            if s.starts_with("@") { fail std.sys.io(.Invalid, "unknown directive $s") }
+            out.push_str(line)
+            out.push_str("\n")
+        }
+    }
+    if body.name != "" { fail std.sys.io(.Invalid, "unclosed ${body.name}") }
+    let result = out.finish()
+    for slot in saved {
+        if !result.contains(slot.source) { fail std.sys.io(.Invalid, "unused capture ${slot.source}") }
+        result = std.text.replace(result, slot.source, slot.target)
+    }
+    if result.contains("%{") { fail std.sys.io(.Invalid, "missing expression capture") }
+    result
+}

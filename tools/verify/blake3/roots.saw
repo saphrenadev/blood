@@ -1,0 +1,11 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "cleanup.saw";
+include "slice.saw";
+include "output.saw";
+let checkRoots n = do {
+  depths <- for (eval_list {{ [0..54] : [55]Count }}) (checkRoot n);
+  print "Verified all stack depths";
+};

@@ -1,0 +1,95 @@
+/// Linearize the compiler's structured syntax. Close markers distinguish
+/// following statements from statements in an if or loop body. Expressions
+/// keep their arena IDs so lowering uses the compiler's actual parse tree.
+namespace lift
+
+priv struct Event {
+    tag: str,
+    expr: Option<blood.SurfaceExprId>,
+}
+
+priv fn enter(mut events: Vec<Event>, tag: str) {
+    events.push(Event { tag: tag.clone(), expr: .None })
+}
+
+priv fn value(mut events: Vec<Event>, tag: str, id: blood.SurfaceExprId) {
+    events.push(Event { tag: tag.clone(), expr: .Some(id) })
+}
+
+priv fn compact(src: str, span: blood.TextSpan) -> str {
+    let s = src[span.lo.to_u64()..span.hi.to_u64()]
+    std.text.join(std.text.split_whitespace(s), " ")
+}
+
+priv fn spelling(tree: blood.Surface, src: str, id: blood.SurfaceExprId) -> str {
+    compact(src, tree.exprs[id.index()].span)
+}
+
+priv fn walk(tree: blood.Surface, src: str, id: blood.SurfaceExprId, mut events: Vec<Event>) {
+    match tree.exprs[id.index()].kind {
+        .Block { stmts, tail } => {
+            for stmt in stmts { walk(tree, src, stmt, mut events) }
+            if tail is .Some(e) { walk(tree, src, e, mut events) }
+        },
+        .Let { name, value: e, body, .. } => {
+            value(mut events, "let $name", e)
+            walk(tree, src, body, mut events)
+        },
+        .Assign { place, value: e } => value(mut events, "set ${spelling(tree, src, place)}", e),
+        .If { cond, then_branch, else_branch } => {
+            value(mut events, "if", cond)
+            walk(tree, src, then_branch, mut events)
+            if else_branch is .Some(e) {
+                enter(mut events, "else")
+                walk(tree, src, e, mut events)
+            }
+            enter(mut events, "end")
+        },
+        .While { cond, body } => {
+            value(mut events, "while", cond)
+            walk(tree, src, body, mut events)
+            enter(mut events, "end")
+        },
+        .TailLoop { init, body } if init.len() == 0 => {
+            enter(mut events, "loop")
+            walk(tree, src, body, mut events)
+            enter(mut events, "end")
+        },
+        .For { pat, start, end: .Some(stop), body, otherwise: .None, .. } => {
+            let var_name = compact(src, tree.pats[pat.index()].span)
+            value(mut events, "for $var_name ${spelling(tree, src, start)}", stop)
+            walk(tree, src, body, mut events)
+            enter(mut events, "end")
+        },
+        .Defer { action, body } => {
+            value(mut events, "defer", action)
+            walk(tree, src, body, mut events)
+            enter(mut events, "end")
+        },
+        .Assert { cond } => value(mut events, "assert", cond),
+        .Return { value: .Some(e) } => value(mut events, "return", e),
+        .Return { value: .None } => enter(mut events, "return"),
+        .Break { value: .None } => enter(mut events, "break"),
+        .Recur { args } if args.len() == 0 => enter(mut events, "continue"),
+        _ => value(mut events, "eval", id),
+    }
+}
+
+priv fn events_for(tree: blood.Surface, src: str, name: str, signature: str) -> Vec<Event> fails { std.sys.IoError } {
+    let events: Vec<Event> = []
+    let found = false
+    for item in tree.items {
+        if item.name != name { continue }
+        if found { fail std.sys.io(.Invalid, "duplicate declaration $name") }
+        if item.kind is .Fn { body, .. } {
+            let span = blood.TextSpan { lo: item.name_span.lo, hi: tree.exprs[body.index()].span.lo }
+            if compact(src, span) != signature {
+                fail std.sys.io(.Invalid, "changed signature for $name: ${compact(src, span)}")
+            }
+            walk(tree, src, body, mut events)
+            found = true
+        }
+    }
+    if !found { fail std.sys.io(.Invalid, "missing declaration $name") }
+    events
+}

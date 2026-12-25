@@ -1,0 +1,35 @@
+module Stream where
+import Blake3
+
+// Blood's normalized memory layout, in field-offset order.
+type Stack = [54]CV
+type State = (Count,Count,Count,Count,Stack,CV,CV,W,Bytes 64)
+initial : CV -> W -> State
+initial k f = (0,0,0,0,zero,k,k,f,zero)
+
+resetState : State -> State
+resetState (_,_,_,_,xs,k,_,f,b) = (0,0,0,0,xs,k,k,f,b)
+
+leaf : State -> Node
+leaf (len,i,t,_,_,_,v,f,bytes) =
+  (t,padded bytes len,v,drop`{32} len,chunkFlags f i i)
+
+// Fold the right edge, consuming the most recent stack entry first.
+rootNode : State -> Node
+rootNode h = states@depth
+  where
+    (_,_,_,depth,xs,k,_,f,_) = h
+    states : [55]Node
+    states = [leaf h] # [parent k f (xs@(if i < depth then depth-1-i else 0)) (nodeCV o)
+                        | o <- take`{54} states | i <- ([0..53] : [54]Count)]
+
+merge16 : [9][8][16]W -> Count -> CV -> W -> [9][8][16]W
+merge16 xs i k f = update xs i (transpose (pairs`{16} k f (transpose (xs@i) # transpose (xs@(i+1)))))
+
+merge4 : [11][8][4]W -> Count -> CV -> W -> [11][8][4]W
+merge4 xs i k f = update xs i (transpose (pairs`{4} k f (transpose (xs@i) # transpose (xs@(i+1)))))
+
+// Three consecutive XOF blocks permit checking the empty output, every
+// word/byte remainder, and the transitions to counters one and two.
+xof3 : Node -> Bytes 192
+xof3 o = outputBlock o 0 # outputBlock o 1 # outputBlock o 2

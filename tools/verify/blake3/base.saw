@@ -1,0 +1,46 @@
+import "Blake3.cry";
+prove_print z3 {{ emptyVector /\ fullVector }};
+prove_print z3 {{ gArithmetic }};
+mod <- llvm_load_module "blake3.bc";
+
+let input n size alignment = do {
+  let ty = llvm_array size (llvm_int 32);
+  x <- llvm_fresh_var n ty;
+  p <- llvm_alloc_aligned alignment ty;
+  llvm_points_to p (llvm_term x);
+  return (x,p);
+};
+
+let i8 = llvm_int 8;
+let i32 = llvm_int 32;
+let i64 = llvm_int 64;
+let done = llvm_return (llvm_term {{ 0 : [8] }});
+let readonly n ty alignment = do {
+  v <- llvm_fresh_var n ty;
+  p <- llvm_alloc_readonly_aligned alignment ty;
+  llvm_points_to p (llvm_term v);
+  return (v,p);
+};
+let row n = readonly n (llvm_array 4 i32) 16;
+let vector n = readonly n (llvm_array 8 i32) 16;
+let keyInput n = readonly n (llvm_array 8 i32) 4;
+let blockInput n = readonly n (llvm_array 16 i32) 4;
+let byteInput n size = readonly n (llvm_array size i8) 1;
+let wiring = unint_z3 ["g"];
+let links = unint_z3 ["compress"];
+
+// Blood passes the caller's diagnostic site after arguments to functions
+// with contracts. The successful path must work for every site value.
+let blameArgs = do {
+  loc <- llvm_fresh_pointer i8;
+  site <- llvm_fresh_var "site" i32;
+  return (loc,llvm_term site);
+};
+let zero64 = llvm_term {{ 0 : Count }};
+// Enumerate lengths only. Every byte present is fresh, with no
+// addressable storage past the end and no pointer requirement at length 0.
+let exactInput n =
+  if eval_bool {{ n == 0 }} then do {
+    p <- llvm_fresh_pointer i8;
+    return ({{ zero : Bytes 0 }}, p);
+  } else byteInput "message" (eval_int n);

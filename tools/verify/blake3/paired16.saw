@@ -1,0 +1,74 @@
+include "paired.saw";
+include "subtree-api.saw";
+include "stream.saw";
+include "cleanup.saw";
+include "multi.saw";
+left16 <- batchWindow true 0;
+right16 <- batchWindow true 1;
+print "Verified both batch windows";
+
+// Callers below only route the finished subtree, so its value can stay
+// uninterpreted as well.
+let subtrees = unint_z3 ["compress","thirtyTwo"];
+
+// The partial group from an empty hasher, stated field by field. Slot zero
+// receives the subtree and every other slot keeps its old value. A single
+// whole-state value would copy the message into all 54 slots at each use.
+let partialSetup = do {
+  let n = {{ 32768 : Count }};
+  (h,hp) <- mutableState {{0 : Count}} {{0 : Count}} {{0 : Count}} {{0 : Count}} false;
+  (b,p) <- exactInput {{ n+1 }};
+  (loc,site) <- blameArgs;
+  llvm_execute_func [hp,p,llvm_term {{ n+1 }},zero64,llvm_term {{256 : Count}},llvm_term {{12 : Count}},loc,site];
+  let stack = llvm_elem hp 4;
+  llvm_points_to (llvm_elem hp 0) (llvm_term {{ h.0 }});
+  llvm_points_to (llvm_elem hp 1) (llvm_term {{ h.1 }});
+  llvm_points_to (llvm_elem hp 2) (llvm_term {{ 32 : Count }});
+  llvm_points_to (llvm_elem hp 3) (llvm_term {{ 1 : Count }});
+  llvm_points_to (llvm_elem stack 0) (llvm_term {{ nodeCV (thirtyTwo (h.5) (h.7) 0 (take`{32768} b)) }});
+  for (eval_list {{ [1..53] : [53]Count }}) (\i -> llvm_points_to (llvm_elem stack (eval_int i)) (llvm_term {{ (h.4)@i }}));
+  llvm_points_to (llvm_elem hp 5) (llvm_term {{ h.5 }});
+  llvm_points_to (llvm_elem hp 6) (llvm_term {{ h.6 }});
+  llvm_points_to (llvm_elem hp 7) (llvm_term {{ h.7 }});
+  llvm_points_to (llvm_elem hp 8) (llvm_term {{ h.8 }});
+  llvm_return (llvm_term n);
+};
+partial16 <- llvm_verify mod "blood$std.hash.update_aligned_pow2$50aeaba1849f8530e96a9449dc9c97b4"
+  [left16,right16,mix8,tree16,buildCV] false partialSetup chunks;
+complete16 <- checkAligned true left16 right16 true;
+print "Verified aligned updates";
+
+// The wide path reserves the final byte for the next update phase.
+stream32 <- llvm_verify mod "blood$std.hash.Blake3.update$726f105390f105263c5557230f059315"
+  [partial16] false (streamSetup {{32769 : Count}} (\h b -> {{ after32 h b }})) subtrees;
+print "Verified the 32769-byte update";
+
+// Exactly two groups exercise the non-root span and the public aligned
+// caller. The internal base counter is arbitrary, the public one aligned.
+let spanSetup = do {
+  out <- llvm_alloc cvType;
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "flags" i32;
+  (b,p) <- byteInput "subtree" 32768;
+  t <- llvm_fresh_var "counter" i64;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [out,kp,llvm_term f,p,llvm_term {{32768 : Count}},zero64,
+                     llvm_term {{32 : Count}},llvm_term t,loc,site];
+  llvm_points_to out (llvm_term {{ nodeCV (thirtyTwo k f t b) }});
+};
+span32 <- llvm_verify mod "blood$std.hash.subtree_cv_x16_span$f5449a04214b73ebd11f5571a8cf342e"
+  [left16,right16,mix8,tree16] false spanSetup chunks;
+let subtree32 = subtreeSetup {{32768 : Count}} {{5 : Count}} (\k f t b -> {{ nodeCV (thirtyTwo k f t b) }});
+directTree32 <- llvm_verify mod "blood$std.hash.subtree_cv$4afef424e9329d0df34c0af801b42191"
+  [span32] false (subtree32 false) subtrees;
+plainTree32 <- llvm_verify mod "blood$std.hash.blake3_subtree_cv$fc22e620e73a0093dff887d345da9063"
+  [directTree32] false (subtree32 true) subtrees;
+print "Verified 32-chunk subtrees";
+
+// The ordinary one-shot path uses group finalization instead of a push.
+let root32 k f b = {{ thirtyTwo k f 0 b }};
+direct32 <- llvm_verify mod "blood$std.hash.hash_multi_chunk$86ca84bc889370f665c300ee85bb9ff7"
+  [left16,right16,mix8,node16,cv,toBytes] false (multiSetup {{32768 : Count}} root32 false) chunks;
+public32 <- llvm_verify mod "blood$std.hash.blake3$e4e073a341b10b83087abcf07464358a"
+  [direct32] false (multiApi {{32768 : Count}} root32 false) subtrees;
+print "Verified aligned pairs of sixteen-chunk batches";

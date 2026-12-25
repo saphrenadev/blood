@@ -1,0 +1,13 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "cleanup.saw";
+include "slice.saw";
+include "output.saw";
+include "update.saw";
+include "copy.saw";
+let checkOffsets starts = do {
+  results <- for (eval_list starts) checkCopies;
+  print "Verified requested block-buffer offsets";
+};

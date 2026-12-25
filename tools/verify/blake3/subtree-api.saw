@@ -1,0 +1,23 @@
+// Any counter, flags and key for the internal call (modulo 2^64).
+// The wrapper is checked for every aligned start and fixes the mode and IV.
+let subtreeSetup n shift project plain = do {
+  out <- llvm_alloc cvType;
+  (b,p) <- exactInput n;
+  (loc,site) <- blameArgs;
+  raw <- llvm_fresh_var "subtree index" i64;
+  let t = if plain then {{ raw << shift }} else raw;
+  if plain then do {
+    llvm_execute_func [out,p,llvm_term n,llvm_term t,loc,site];
+    llvm_points_to out (llvm_term (project {{ iv }} {{0 : W}} t b));
+  } else do {
+    (k,kp) <- keyInput "key";
+    f <- llvm_fresh_var "flags" i32;
+    llvm_execute_func [out,kp,llvm_term f,p,llvm_term n,llvm_term t,loc,site];
+    llvm_points_to out (llvm_term (project k f t b));
+  };
+};
+let checkSubtree n shift project deps = do {
+  directTree <- llvm_verify mod "blood$std.hash.subtree_cv$4afef424e9329d0df34c0af801b42191" deps false (subtreeSetup n shift project false) links;
+  plainTree <- llvm_verify mod "blood$std.hash.blake3_subtree_cv$fc22e620e73a0093dff887d345da9063" [directTree] false (subtreeSetup n shift project true) links;
+  print n;
+};

@@ -1,0 +1,231 @@
+include "State.dfy"
+include "Output.dfy"
+
+// A byte view of the fields in Stream.cry. The live representation places
+// no restrictions on the unused part of either fixed-size array.
+module Memory {
+  import opened Tree
+  import opened Reference
+  import opened Storage
+  import opened State
+  import Output
+
+  datatype Physical = P(used: nat, blocks: nat, chunks: nat, depth: nat, stack: seq<CV>,
+                        key: CV, cv: CV, flags: bv32, buffer: Block)
+
+  ghost predicate Represents(m: Mode, p: Physical, h: S) {
+    p.used == |h.block| && p.used <= 64 && p.blocks == h.blocks &&
+    p.chunks == h.chunks && p.depth == |h.stack| && p.depth <= 54 &&
+    |p.stack| == 54 && p.stack[..p.depth] == Store(m,h.stack) &&
+    p.key == m.key && p.cv == h.cv && p.flags == m.flags &&
+    p.buffer[..p.used] == h.block
+  }
+
+  lemma Realize(m: Mode, h: S, data: Bytes, past: seq<CV>, b: Block) returns (p: Physical)
+    requires Valid(m,h,data) && |past| == 54
+    ensures Represents(m,p,h)
+  {
+    var d := |h.stack|;
+    var n := |h.block|;
+    var xs := Store(m,h.stack)+past[d..];
+    var buf := h.block+b[n..];
+    assert xs[..d] == Store(m,h.stack);
+    assert buf[..n] == h.block;
+    p := P(n,h.blocks,h.chunks,d,xs,m.key,h.cv,m.flags,buf);
+  }
+
+  lemma Restart(m: Mode, p: Physical) returns (out: Physical)
+    requires |p.stack| == 54 && p.key == m.key && p.flags == m.flags
+    ensures Represents(m,out,Empty(m))
+    ensures out.buffer == p.buffer && out.stack == p.stack
+  {
+    out := p.(used := 0,blocks := 0,chunks := 0,depth := 0,cv := p.key);
+    assert out.buffer[..0] == [] && out.stack[..0] == [];
+  }
+
+  lemma Copy(m: Mode, p: Physical, h: S, data: Bytes, more: Bytes) returns (out: Physical)
+    requires Represents(m,p,h) && Valid(m,h,data)
+    requires p.used+|more| <= 64 && |data|+|more| < Limit
+    ensures Represents(m,out,h.(block := h.block+more))
+    ensures Valid(m,h.(block := h.block+more),data+more)
+  {
+    var n := p.used+|more|;
+    var buf := p.buffer[..p.used]+more+p.buffer[n..];
+    assert buf[..n] == p.buffer[..p.used]+more;
+    out := p.(buffer := buf,used := n);
+    var next := Fill(m,h,data,more);
+  }
+
+  lemma {:isolate_assertions} StoreTail(x: bv8, y: bv8, z: bv8)
+    ensures Output.Store((x as bv32) | ((y as bv32) << 8) | ((z as bv32) << 16)) == [x,y,z,0]
+  {
+    hide Output.Store;
+    var b := Pad([x,y,z]);
+    Output.StoreLE(b,0);
+    assert b[..4] == [x,y,z,0];
+    assert Output.Word(b,0) == (x as bv32) | ((y as bv32) << 8) | ((z as bv32) << 16);
+  }
+
+  lemma TailBytes(b: Block, off: nat, n: nat)
+    requires 1 <= n <= 3 && off+4 <= 64
+    ensures b[off..off+n]+seq(4-n, i => (0 as bv8)) ==
+      [b[off],if n > 1 then b[off+1] else 0,if n > 2 then b[off+2] else 0,0]
+  {
+    if n == 1 {
+      assert b[off..off+n] == [b[off]];
+      assert seq(4-n, i => (0 as bv8)) == [0,0,0];
+    } else if n == 2 {
+      assert b[off..off+n] == [b[off],b[off+1]];
+      assert seq(4-n, i => (0 as bv8)) == [0,0];
+    } else {
+      assert b[off..off+n] == [b[off],b[off+1],b[off+2]];
+      assert seq(4-n, i => (0 as bv8)) == [0];
+    }
+  }
+
+  lemma TailWord(b: Block, off: nat, n: nat) returns (w: bv32)
+    requires 1 <= n <= 3 && off+4 <= 64
+    ensures Output.Store(w) == b[off..off+n]+seq(4-n, i => 0)
+  {
+    hide Output.Store;
+    var x := b[off];
+    var y: bv8 := if n > 1 then b[off+1] else 0;
+    var z: bv8 := if n > 2 then b[off+2] else 0;
+    w := (x as bv32) | ((y as bv32) << 8) | ((z as bv32) << 16);
+    StoreTail(x,y,z);
+    TailBytes(b,off,n);
+  }
+
+  lemma ZeroBytes(b: Block, used: nat, n: nat, end: nat)
+    requires used <= n <= end <= 64
+    ensures Pad(b[..used])[..n] + seq(end-n, i => 0) == Pad(b[..used])[..end]
+  {
+    var p := Pad(b[..used]);
+    assert p[..n]+p[n..end] == p[..end];
+    assert forall i | 0 <= i < end-n :: p[n..end][i] == 0;
+    assert p[n..end] == seq(end-n, i => (0 as bv8));
+  }
+
+  @from root_into(h: std.hash.Blake3, mut o: Blake3Output)
+  lemma Pack(p: Physical) returns (bytes: Block)
+    requires p.used <= 64
+    ensures bytes == Pad(p.buffer[..p.used])
+  {
+    @bind h.block_len p.used
+    @bind full full
+    @bind blen used
+    @bind rem rem
+    var b := p.buffer;
+    assert @{for i 0} == 8;
+    @match set o.cv[i] h.cv[i]
+    @match end
+    var used := @{let blen};
+    var full := @{let full};
+    var buf: Bytes := [];
+    var i := 0;
+    while i < @{for i 0u64}
+      invariant 0 <= i <= full
+      invariant buf == b[..4*i]
+    {
+      @match set o.block[i] std.bytes.load_u32_le(h.block, i << 2u64)
+      Output.StoreLE(b,i);
+      buf := buf + Output.Store(Output.Word(b,i));
+      assert b[..4*i]+b[4*i..4*i+4] == b[..4*i+4];
+      i := i+1;
+    }
+    @match end
+    var next := @{let next_w};
+    var rem := @{let rem};
+    var desired := Pad(b[..used]);
+    if @{if} {
+      var base := @{let base};
+      assert base+rem == used && base+4 <= 64;
+      @match let w h.block[base].to_u32()
+      assert (@{if}) <==> rem >= 2;
+      @match set w w | (h.block[base + 1u64].to_u32() << 8u32)
+      @match end
+      assert (@{if}) <==> rem == 3;
+      @match set w w | (h.block[base + 2u64].to_u32() << 16u32)
+      @match end
+      @match set o.block[full] w
+      var w := TailWord(b,base,rem);
+      assert b[..base]+b[base..base+rem] == b[..used];
+      buf := buf+Output.Store(w);
+      assert buf == b[..used] + seq(4-rem, i => (0 as bv8));
+      assert desired[..used] == b[..used];
+      ZeroBytes(b,used,used,base+4);
+      assert buf == desired[..base+4];
+      next := @{set next_w};
+    } else {
+      assert desired[..used] == b[..used] && 4*next == used;
+    }
+    i := next;
+    @match end
+    while i < @{for i next_w}
+      invariant used <= 4*i <= 64 && buf == desired[..4*i]
+    {
+      @match set o.block[i] 0u32
+      ZeroBytes(b,used,4*i,4*i+4);
+      assert Output.Store(0) == seq(4, j => (0 as bv8));
+      buf := buf+Output.Store(0);
+      i := i+1;
+    }
+    assert desired[..64] == desired;
+    bytes := buf;
+  }
+  @match end
+
+  lemma LastCell(m: Mode, s: seq<CV>, j: nat, o: Node)
+    requires |s| == j+1
+    ensures RightEdge(m,s,o) == RightEdge(m,s[..j],Parent(m,s[j],Chain(m.compress,o)))
+  {}
+
+  lemma NoCells(m: Mode, o: Node)
+    ensures RightEdge(m,[],o) == o
+  {}
+
+  lemma {:fuel RightEdge,0,0} RootPhysical(m: Mode, p: Physical, h: S) returns (node: Node)
+    requires Represents(m,p,h)
+    ensures node == RootInto(m,h)
+  {
+    @bind h.chunks p.chunks
+    @bind h.depth p.depth
+    @bind i i
+    var b := Pack(p);
+    var t := @{set o.counter};
+    @match set o.block_len h.block_len.to_u32()
+    @match set o.flags h.flags | start_flag(h.blocks) | CHUNK_END
+    node := N(p.cv,b,t,p.used,p.flags | Start(p.blocks) | 2);
+    RootOfLeaf(m,h,node);
+    var i := 0;
+    while i < @{for i 0}
+      invariant 0 <= i <= p.depth
+      invariant RightEdge(m,p.stack[..p.depth-i],node) == RootInto(m,h)
+    {
+      @match let right chaining_value(o)
+      var j := @{let left_idx};
+      assert @{for j 0} == 8;
+      @match set o.cv[j] h.key[j]
+      @match set o.block[j] h.stack[left_idx][j]
+      @match set o.block[j + 8] right[j]
+      @match end
+      @match set o.counter 0u64
+      @match set o.block_len BLOCK_LEN.to_u32()
+      @match set o.flags h.flags | PARENT
+      var pending := p.stack[..p.depth-i];
+      assert pending[j] == p.stack[j] && pending[..j] == p.stack[..j];
+      LastCell(m,pending,j,node);
+      assert RightEdge(m,pending,node) ==
+        RightEdge(m,pending[..j],Parent(m,pending[j],Chain(m.compress,node)));
+      node := Parent(m,p.stack[j],Chain(m.compress,node));
+      i := i+1;
+    }
+    assert p.stack[..p.depth-i] == [];
+    NoCells(m,node);
+  }
+  @match if blake3_is_keyed(h.flags)
+  @match eval blake3_wipe_words(mut right)
+  @match end
+  @match end
+  @done
+}

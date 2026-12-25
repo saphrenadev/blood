@@ -1,0 +1,68 @@
+// The transposed four-chunk kernel uses different rotates from g4_mix.
+quad <- llvm_verify mod "blood$std.hash.g4$80a51245f2905e1ba200b1fa25898d0b" [] false quarter (w4_unint_bitwuzla []);
+let wide n = input n 8 16;
+let eight = do {
+  (a,ap) <- wide "a";
+  (b,bp) <- wide "b";
+  (c,cp) <- wide "c";
+  (d,dp) <- wide "d";
+  (x,xp) <- vector "x";
+  (y,yp) <- vector "y";
+  buf <- llvm_alloc (llvm_array 32 i8);
+  sp <- slice buf {{ 32 : [64] }};
+  blame <- llvm_fresh_pointer i8;
+  site <- llvm_fresh_var "site" i32;
+  llvm_execute_func [ap,bp,cp,dp,xp,yp,sp,blame,llvm_term site];
+  let rows = {{ transpose [g aa bb cc dd xx yy | aa <- a | bb <- b | cc <- c | dd <- d | xx <- x | yy <- y] }};
+  llvm_points_to ap (llvm_term {{ rows@0 }});
+  llvm_points_to bp (llvm_term {{ rows@1 }});
+  llvm_points_to cp (llvm_term {{ rows@2 }});
+  llvm_points_to dp (llvm_term {{ rows@3 }});
+  llvm_points_to sp (llvm_struct_value [buf,llvm_term {{ 32 : [64] }}]);
+  llvm_points_to buf (llvm_term {{ join [little w | w <- rows@3] }});
+  done;
+};
+octet <- llvm_verify mod "blood$std.hash.g8$1b2407455a80adab3e30d655958ae082" [] false eight (w4_unint_bitwuzla []);
+
+// Full seven rounds in each transposed lane, with independent counters,
+// flags, chaining words and message words (including unsplatted keys).
+let matrix n r c = readonly n (llvm_array r (llvm_array c i32)) 16;
+let mix4Setup = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 (llvm_array 4 i32));
+  (k,kp) <- matrix "keys" 8 4;
+  (m,mp) <- matrix "blocks" 16 4;
+  (l,lp) <- row "low";
+  (h,hp) <- row "high";
+  (f,fp) <- row "flags";
+  llvm_execute_func [out,kp,mp,lp,hp,fp];
+  llvm_points_to out (llvm_term {{ parallel k m l h f }});
+};
+mix4 <- llvm_verify mod "blood$std.hash.mix_block_x4$240b7a275f32313b788461a1c2d73927" [quad] false mix4Setup wiring;
+
+let mix8Setup = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 (llvm_array 8 i32));
+  (k,kp) <- matrix "keys" 8 8;
+  (m0,p0) <- vector "m0";
+  (m1,p1) <- vector "m1";
+  (m2,p2) <- vector "m2";
+  (m3,p3) <- vector "m3";
+  (m4,p4) <- vector "m4";
+  (m5,p5) <- vector "m5";
+  (m6,p6) <- vector "m6";
+  (m7,p7) <- vector "m7";
+  (m8,p8) <- vector "m8";
+  (m9,p9) <- vector "m9";
+  (m10,p10) <- vector "m10";
+  (m11,p11) <- vector "m11";
+  (m12,p12) <- vector "m12";
+  (m13,p13) <- vector "m13";
+  (m14,p14) <- vector "m14";
+  (m15,p15) <- vector "m15";
+  (l,lp) <- vector "low";
+  (h,hp) <- vector "high";
+  (f,fp) <- vector "flags";
+  let msgs = {{ [m0,m1,m2,m3,m4,m5,m6,m7,m8,m9,m10,m11,m12,m13,m14,m15] }};
+  llvm_execute_func [out,kp,p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15,lp,hp,fp];
+  llvm_points_to out (llvm_term {{ parallel k msgs l h f }});
+};
+mix8 <- llvm_verify mod "blood$std.hash.mix_block_x8$38753075d739ae2c43f69862fa3f6e25" [octet] false mix8Setup wiring;

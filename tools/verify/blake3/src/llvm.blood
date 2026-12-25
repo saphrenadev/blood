@@ -1,0 +1,82 @@
+namespace verify_blake3
+
+// Crucible cannot run inline assembly or resolve Blood's per-thread runtime
+// record. Accept only this exact empty, tied-register barrier. It preserves
+// the operand's value. This translation says nothing about erasure or DSE.
+priv fn barrier(line: str) -> str fails { std.sys.IoError } {
+    let parts = std.text.split_whitespace(line)
+    if parts.len() != 10 { fail std.sys.io(.Invalid, "unexpected LLVM assembly") }
+    let ty = parts[3]
+    let rhs = parts[8]
+    if (ty != "i32" && ty != "i64") || !parts[0].starts_with("%") ||
+        rhs.len() < 2 || !rhs.ends_with(")") || !parts[9].starts_with("#") {
+        fail std.sys.io(.Invalid, "unexpected barrier signature")
+    }
+    let arg = rhs[0..rhs.len()-1].clone()
+    let expected = "  ${parts[0]} = call $ty asm sideeffect \"\", \"=r,0,~{memory}\"($ty $arg) ${parts[9]}"
+    if line != expected || (arg != "0" && !arg.starts_with("%")) {
+        fail std.sys.io(.Invalid, "unrecognized inline assembly in hash module")
+    }
+    "  ${parts[0]} = add $ty 0, $arg"
+}
+
+priv const TLS_GLOBAL: str = "@__blood_rt_tls = external dso_local thread_local(initialexec) global [512 x i8], align 16"
+priv const TLS_ADDRESS: str = "call ptr @llvm.threadlocal.address.p0(ptr @__blood_rt_tls)"
+
+// For a single normal-return invocation this global stands for the calling
+// thread's TLS. cleanup.saw supplies and rechecks its non-unwinding state.
+priv fn normalize(ir: str) -> str fails { std.sys.IoError } {
+    let out = std.text.Builder.with_capacity(ir.len())
+    let globals: u64 = 0
+    let addresses: u64 = 0
+    let barriers: u64 = 0
+    for line in std.text.lines(ir) {
+        if line.contains(" asm ") {
+            out.push_str(barrier(line)?)
+            barriers = barriers + 1
+        } else if line == TLS_GLOBAL {
+            out.push_str("@__blood_rt_tls = internal global [512 x i8] zeroinitializer, align 16")
+            globals = globals + 1
+        } else if line.ends_with(TLS_ADDRESS) && line.starts_with("  %uwb_tp_") {
+            out.push_str(std.text.replace(line, TLS_ADDRESS, "getelementptr i8, ptr @__blood_rt_tls, i64 0"))
+            addresses = addresses + 1
+        } else if line.contains("@__blood_rt_tls") || line.contains("call ptr @llvm.threadlocal.") {
+            fail std.sys.io(.Invalid, "unrecognized TLS access")
+        } else {
+            out.push_str(line)
+        }
+        out.push_str("\n")
+    }
+    if globals != 1 || addresses != 7 || barriers != 7 {
+        fail std.sys.io(.Invalid, "review changed LLVM lowering (TLS $globals/$addresses, barriers $barriers)")
+    }
+    out.finish()
+}
+
+priv fn emit(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/workspace.blood", "Workspace { members: [\"std\", \"harness\"] }\n")?
+    run(dir, "env", ["BLOOD_STD_STORE=0", "BLOOD_DB=$dir/.blood/store-main", "blood", "build", "blake3_proof.main", "--emit", "ir", "-o", "ir"])?
+    let modules: Vec<str> = []
+    for file in std.sys.Fs.list("$dir/ir")? {
+        if file.name.ends_with(".ll") && !file.name.ends_with("-rt.ll") { modules.push("ir/${file.name}") }
+    }
+    modules.sort_by(|a: str, b: str| -> Ordering { std.text.cmp(a, b) })
+    let args: Vec<str> = ["-o", "all.bc"]
+    for name in modules { args.push(name.clone()) }
+    run(dir, "llvm-link-18", args)?
+    run(dir, "llvm-extract-18", ["--recursive", "--rfunc=std[.]hash[.]", "--rglob=^qconst_val_", "all.bc", "-o", "hash.bc"])?
+    run(dir, "opt-18", ["-passes=function(sroa,scalarizer,early-cse,dce,instcombine,simplifycfg)", "-scalarize-load-store", "hash.bc", "-S", "-o", "norm.ll"])?
+    std.sys.Fs.write_atomic("$dir/normal.ll", normalize(read_text("$dir/norm.ll")?)?)?
+    run(dir, "opt-18", ["-passes=function(early-cse,dce,simplifycfg)", "normal.ll", "-o", "blake3.bc"])?
+    // Scalar replacement would introduce a poison seed for the tag tuple.
+    run(dir, "llvm-extract-18", ["--recursive", "--rfunc=std[.]hash[.]blake3_tag", "all.bc", "-o", "tag-raw.bc"])?
+    run(dir, "opt-18", ["-passes=function(scalarizer,early-cse,dce)", "-scalarize-load-store", "tag-raw.bc", "-o", "tag.bc"])?
+}
+
+test "normalization recognizes only tied identity barriers" {
+    assert barrier("  %dst = call i64 asm sideeffect \"\", \"=r,0,~{memory}\"(i64 %src) #13")? == "  %dst = add i64 0, %src"
+    assert barrier("  %dst = call i32 asm sideeffect \"\", \"=r,0,~{memory}\"(i32 0) #13")? == "  %dst = add i32 0, 0"
+    assert (try barrier("  %dst = call i64 asm sideeffect \"nop\", \"=r,0,~{memory}\"(i64 %src) #13")) is .Err(_)
+    assert (try barrier("  %dst = call i64 asm sideeffect \"\", \"=r,r,~{memory}\"(i64 %src) #13")) is .Err(_)
+    assert (try normalize("call ptr @llvm.threadlocal.address.p0(ptr @other)")) is .Err(_)
+}

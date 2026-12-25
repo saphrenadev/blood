@@ -1,0 +1,9 @@
+// Blood's normal-return cleanup reads unwinding state in the thread's
+// runtime record. Model a non-unwinding call. No unwinding or signal handler
+// is run during the call. The record must be unchanged afterwards.
+let tls = llvm_global "__blood_rt_tls";
+let tlsClean = llvm_points_to tls (llvm_term {{ zero : Bytes 512 }});
+let normalCall = do {
+  llvm_alloc_global "__blood_rt_tls";
+  tlsClean;
+};

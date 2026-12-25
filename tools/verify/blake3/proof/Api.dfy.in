@@ -1,0 +1,370 @@
+include "OneShot.dfy"
+include "Subtree.dfy"
+include "Memory.dfy"
+include "Wire.dfy"
+
+module Api {
+  import opened Tree
+  import opened Reference
+  import opened Storage
+  import opened State
+  import Chunks
+  import opened Schedule
+  import opened OneShot
+  import opened Subtree
+  import opened Output
+  import Memory
+  import Wire
+
+  // IV in little-endian memory order, with the structural bits clear.
+  ghost opaque function IV(): CV {
+    [0x67,0xe6,0x09,0x6a, 0x85,0xae,0x67,0xbb, 0x72,0xf3,0x6e,0x3c, 0x3a,0xf5,0x4f,0xa5,
+     0x7f,0x52,0x0e,0x51, 0x8c,0x68,0x05,0x9b, 0xab,0xd9,0x83,0x1f, 0x19,0xcd,0xe0,0x5b]
+  }
+
+  @const IV
+  @const CHUNK_START
+  @const CHUNK_END
+  @const PARENT
+  @const ROOT
+  @const KEYED_HASH
+  @const DERIVE_KEY_CONTEXT
+  @const DERIVE_KEY_MATERIAL
+  @const BLOCK_LEN
+  @const CHUNK_LEN
+  @const CHUNK_BLOCKS
+  @const std.hash.BLAKE3_CHUNK_LEN
+  @const GSTACK_SHIFT
+  @const GSTACK4_SHIFT
+  @const GSTACK_DEPTH
+  @const GSTACK4_DEPTH
+
+  ghost function SourceIV(): CV { %{IV} }
+
+  lemma Domains()
+    ensures SourceIV() == IV()
+    ensures %{std.hash.BLAKE3_CHUNK_LEN} == %{CHUNK_LEN}
+    ensures %{BLOCK_LEN} == 64 && %{CHUNK_LEN} == 1024 && %{CHUNK_BLOCKS} == 16
+    ensures %{CHUNK_START} == 1 && %{CHUNK_END} == 2 && %{PARENT} == 4 && %{ROOT} == 8
+    ensures %{KEYED_HASH} == 16 && %{DERIVE_KEY_CONTEXT} == 32 && %{DERIVE_KEY_MATERIAL} == 64
+    ensures %{GSTACK_SHIFT} == 12 && %{GSTACK4_SHIFT} == 12
+    ensures %{GSTACK_DEPTH} == 9 && %{GSTACK4_DEPTH} == 11
+  {
+    reveal IV();
+  }
+
+  ghost function Plain(c: Compressor): Mode { M(c,IV(),0) }
+  ghost function Keyed(c: Compressor, k: CV): Mode { M(c,k,16) }
+  ghost function Context(c: Compressor): Mode { M(c,IV(),32) }
+  ghost function Material(c: Compressor, k: CV): Mode { M(c,k,64) }
+  ghost function Derived(c: Compressor, context: Bytes): Mode {
+    Material(c,Hash(Context(c),context))
+  }
+
+  lemma {:isolate_assertions} DigestCV(c: Compressor, o: Node)
+    ensures Chain(c,N(o.cv,o.block,0,o.len,o.flags | 8)) == Digest(c,o)
+  {
+    reveal Chain();
+    var node := N(o.cv,o.block,0,o.len,o.flags | 8);
+    assert Chain(c,node) == c(node)[..32];
+    assert OutputBlock(c,o,0) == c(node);
+    assert Digest(c,o) == OutputBlock(c,o,0)[..32];
+  }
+
+  ghost function Concat(parts: seq<Bytes>): Bytes
+    decreases |parts|
+  {
+    if parts == [] then [] else
+      var i := |parts|-1;
+      Concat(parts[..i])+parts[i]
+  }
+
+  // Induction over *any* partition, including zero-length updates. A
+  // reset discards the live prefixes and restarts this proof with Init.
+  lemma Updates(m: Mode, parts: seq<Bytes>, wasm: bool) returns (h: S)
+    requires |Concat(parts)| < Limit
+    ensures Ready(m,h,Concat(parts))
+    decreases |parts|
+  {
+    if parts == [] {
+      Init(m);
+      h := Empty(m);
+    } else {
+      var i := |parts|-1;
+      var prev := Updates(m,parts[..i],wasm);
+      h := Update(m,prev,Concat(parts[..i]),parts[i],wasm);
+    }
+  }
+
+  lemma PhysicalFinish(m: Mode, h: S, bytes: Bytes, p: Memory.Physical, n: nat)
+      returns (digest: CV, xof: Bytes)
+    requires Memory.Represents(m,p,h)
+    requires Ready(m,h,bytes) && n < 0x8000000000000000
+    ensures digest == Hash(m,bytes) && xof == Xof(m.compress,Root(m,bytes),n)
+    ensures n >= 32 ==> xof[..32] == digest
+  {
+    Finalize(m,h,bytes);
+    var o := Memory.RootPhysical(m,p,h);
+    digest := Chain(m.compress,N(o.cv,o.block,0,o.len,o.flags | 8));
+    DigestCV(m.compress,o);
+    xof := RootBytes(m.compress,o,n);
+    if n >= 32 {
+      PrefixStable(m.compress,o,n,32);
+      First32(m.compress,o);
+    }
+  }
+
+  lemma Finish(m: Mode, h: S, bytes: Bytes, n: nat) returns (digest: CV, xof: Bytes)
+    requires Ready(m,h,bytes) && n < 0x8000000000000000
+    ensures digest == Hash(m,bytes) && xof == Xof(m.compress,Root(m,bytes),n)
+    ensures n >= 32 ==> xof[..32] == digest
+  {
+    var past := seq(54, i => m.key);
+    var p := Memory.Realize(m,h,bytes,past,Pad([]));
+    digest, xof := PhysicalFinish(m,h,bytes,p,n);
+  }
+
+  lemma ContextKey(c: Compressor, context: Bytes, wasm: bool) returns (k: CV)
+    requires |context| < Limit
+    ensures k == Hash(Context(c),context)
+  {
+    var m := Context(c);
+    if %{shortContext} {
+      SingleChunk(m,context);
+      assert LastStart(|context|,64) == 0;
+      PrefixEmpty(m,0);
+      assert context[..0] == [] && context[0..] == context;
+      var o := LeafNode(m,Chunk(0,context));
+      assert o == N(IV(),Pad(context),0,|context|,35);
+      Domains();
+      var flags: bv32 := %{DERIVE_KEY_CONTEXT} | %{CHUNK_START} | %{CHUNK_END} | %{ROOT};
+      assert flags == 43;
+      k := Chain(c,N(SourceIV(),Pad(context),0,|context|,flags));
+      DigestCV(c,o);
+    } else {
+      Init(m);
+      var h := Update(m,Empty(m),[],context,wasm);
+      assert []+context == context;
+      Finalize(m,h,context);
+      var o := RootInto(m,h);
+      DigestCV(c,o);
+      k := Chain(c,N(o.cv,o.block,0,o.len,o.flags | 8));
+    }
+  }
+
+  // Equivalence of incremental and one-shot routing. The boolean selection
+  // is unrestricted, so this covers either routing choice for each mode.
+  lemma Equivalence(m: Mode, parts: seq<Bytes>, n: nat, wasm: bool, keyed: bool)
+      returns (digest: CV, xof: Bytes)
+    requires |Concat(parts)| < Limit && n < 0x8000000000000000
+    ensures digest == Hash(m,Concat(parts))
+    ensures xof == Xof(m.compress,Root(m,Concat(parts)),n)
+    ensures n >= 32 ==> xof[..32] == digest
+  {
+    var h := Updates(m,parts,wasm);
+    var streamed, output := Finish(m,h,Concat(parts),n);
+    var root := Dispatch(m,Concat(parts),wasm,keyed);
+    digest := Digest(m.compress,root);
+    assert digest == streamed;
+    xof := output;
+  }
+
+  lemma Modes(c: Compressor, key: CV, context: Bytes, parts: seq<Bytes>, wasm: bool)
+      returns (plain: CV, mac: CV, derived: CV)
+    requires |Concat(parts)| < Limit && |context| < Limit
+    ensures plain == Hash(Plain(c),Concat(parts))
+    ensures mac == Hash(Keyed(c,key),Concat(parts))
+    ensures derived == Hash(Derived(c,context),Concat(parts))
+  {
+    Domains();
+    var cv := ContextKey(c,context,wasm);
+    var ignored: Bytes;
+    plain, ignored := Equivalence(Plain(c),parts,32,wasm,false);
+    mac, ignored := Equivalence(Keyed(c,key),parts,32,wasm,true);
+    derived, ignored := Equivalence(Material(c,cv),parts,32,wasm,true);
+  }
+
+  // The two total functions may behave arbitrarily on invalid calls. Both
+  // extend the *same* binary interface checked in Bridge.cry. Its arguments
+  // are bytes, a 64-bit counter and 32-bit length and flag words.
+  lemma {:isolate_assertions} WordInterface(raw: Wire.Raw, f: Compressor, g: Compressor,
+      key: CV, context: Bytes, parts: seq<Bytes>, n: nat, wasm: bool)
+      returns (plain: CV, mac: CV, derived: CV, xof: Bytes)
+    requires |Concat(parts)| < Limit && |context| < Limit && n < 0x8000000000000000
+    ensures plain == Hash(Plain(Wire.Extend(raw,g)),Concat(parts))
+    ensures mac == Hash(Keyed(Wire.Extend(raw,g),key),Concat(parts))
+    ensures derived == Hash(Derived(Wire.Extend(raw,g),context),Concat(parts))
+    ensures xof == Xof(Wire.Extend(raw,g),Root(Plain(Wire.Extend(raw,g)),Concat(parts)),n)
+    ensures n >= 32 ==> xof[..32] == plain
+  {
+    var c := Wire.Extend(raw,f);
+    var d := Wire.Extend(raw,g);
+    var data := Concat(parts);
+    Wire.Encoding(raw,f,g);
+    Wire.Results(Plain(c),Plain(d),data,n);
+    Wire.Results(Keyed(c,key),Keyed(d,key),data,n);
+    Wire.Results(Context(c),Context(d),context,32);
+    assert Wire.Same(Derived(c,context),Derived(d,context));
+    Wire.Results(Derived(c,context),Derived(d,context),data,n);
+    plain, mac, derived := Modes(c,key,context,parts,wasm);
+    var check: CV;
+    check, xof := Equivalence(Plain(c),parts,n,wasm,false);
+    assert check == plain;
+  }
+
+  lemma SubtreeInterface(raw: Wire.Raw, f: Compressor, g: Compressor, data: Bytes, start: nat, wasm: bool)
+      returns (cv: CV)
+    requires 0 < |data| < Limit && |data| % 1024 == 0 && Power(|data|/1024)
+    requires start < Limit && start % (|data|/1024) == 0
+    ensures cv == ValueOf(Plain(Wire.Extend(raw,g)),TreeOf(Complete(data,start)))
+  {
+    var m := Plain(Wire.Extend(raw,f));
+    var n := Plain(Wire.Extend(raw,g));
+    Wire.Encoding(raw,f,g);
+    cv := SubtreeCV(m,data,start,wasm);
+    Wire.Bounds(data,start);
+    Wire.Walk(m,n,TreeOf(Complete(data,start)));
+  }
+
+  lemma ImportAndFinish(m: Mode, h: S, data: Bytes, subtree: Bytes, shift: nat,
+      tail: Bytes, wasm: bool) returns (digest: CV)
+    requires Valid(m,h,data) && Aligned(h) && shift < 54
+    requires h.chunks % Pow(shift) == 0 && h.chunks < MaxChunks-Pow(shift)
+    requires |subtree| == 1024*Pow(shift) && tail != []
+    requires |data|+|subtree|+|tail| < Limit
+    ensures digest == Hash(m,data+subtree+tail)
+  {
+    assert Power(Pow(shift));
+    var cv := SubtreeCV(m,subtree,h.chunks,wasm);
+    var mid := Import(m,h,data,subtree,shift,cv);
+    var out := Update(m,mid,data+subtree,tail,wasm);
+    var ignored: Bytes;
+    digest, ignored := Finish(m,out,data+subtree+tail,32);
+  }
+
+  // Overwrite only the live state. Reset does not read inactive storage.
+  lemma Reset(m: Mode, h: S) returns (out: S)
+    ensures Ready(m,out,[]) && out == Empty(m)
+  {
+    assert %{resetBlock} == 0 && %{resetDepth} == 0;
+    out := H(%{resetChunks},[],%{resetBlocks},m.key,[]);
+    Init(m);
+  }
+
+  lemma ResetAndFinish(m: Mode, h: S, p: Memory.Physical, n: nat)
+      returns (digest: CV, xof: Bytes)
+    requires Memory.Represents(m,p,h) && n < 0x8000000000000000
+    ensures digest == Hash(m,[]) && xof == Xof(m.compress,Root(m,[]),n)
+  {
+    var restarted := Reset(m,h);
+    var cleared := Memory.Restart(m,p);
+    digest, xof := PhysicalFinish(m,restarted,[],cleared,n);
+  }
+
+  lemma ChunkCV(m: Mode, data: Bytes, t: nat) returns (cv: CV)
+    requires |data| <= 1024 && t < Limit
+    ensures cv == ValueOf(m,Leaf(Tree.Chunk(t,data)))
+  {
+    if %{completeChunk} {
+      cv := Chunks.Full(m,data,0,t);
+      assert data[0..1024] == data;
+    } else {
+      var o := Chunks.Partial(m,data,t);
+      cv := Chain(m.compress,o);
+    }
+  }
+
+  lemma Parents(c: Compressor, left: CV, right: CV) returns (cv: CV, digest: CV)
+    ensures cv == c(N(IV(),left+right,0,64,4))[..32]
+    ensures digest == c(N(IV(),left+right,0,64,12))[..32]
+  {
+    var o := Parent(Plain(c),left,right);
+    reveal Parent();
+    reveal Chain();
+    cv := Chain(c,o);
+    digest := Chain(c,N(o.cv,o.block,0,o.len,o.flags | 8));
+  }
+
+  @from std.hash.blake3_parent_cv(left: [u32; 8], right: [u32; 8]) -> [u32; 8]
+  @match eval parent_cv(left, right, IV, 0)
+  @done
+  @from std.hash.blake3_parent_root(left: [u32; 8], right: [u32; 8]) -> [u8; 32]
+  @match let o parent_output(left, right, IV, 0)
+  @match eval words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @done
+  @from hasher(key: [u32; 8], flags: u32) -> std.hash.Blake3
+  @match eval std.hash.Blake3 { key, flags, cv: key, block: [0; 64], block_len: 0, blocks: 0, chunks: 0, stack: [[0; 8]; 54], depth: 0, }
+  @done
+  @from std.hash.Blake3.new() -> std.hash.Blake3
+  @match eval hasher(IV, 0)
+  @done
+  @from std.hash.Blake3.keyed(key: [u8; 32]) -> std.hash.Blake3
+  @match eval hasher(key_words(key), KEYED_HASH)
+  @done
+  @from std.hash.Blake3.derive_key(context: str) -> std.hash.Blake3
+  @match eval hasher(derive_key_cv(context), DERIVE_KEY_MATERIAL)
+  @done
+  @from std.hash.Blake3.derive_key_from_cv(cv: [u32; 8]) -> std.hash.Blake3
+  @match eval hasher(cv, DERIVE_KEY_MATERIAL)
+  @done
+  @from derive_key_cv_short(context: [u8]) -> [u32; 8] requires context.len <= BLOCK_LEN
+  @match eval compress_cv(IV, load_partial_block(context, 0, context.len), 0, context.len.to_u32(), DERIVE_KEY_CONTEXT | CHUNK_START | CHUNK_END | ROOT)
+  @done
+  @from derive_key_cv_long(context: [u8]) -> [u32; 8]
+  @match let h hasher(IV, DERIVE_KEY_CONTEXT)
+  @match defer h.volatile_zero()
+  @match eval h.update(context)
+  @match let o empty_output()
+  @match defer blake3_wipe_output(mut o)
+  @match eval root_into(h, mut o)
+  @match eval compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT)
+  @match end
+  @match end
+  @done
+  @from std.hash.Blake3.finish(h: std.hash.Blake3) -> [u8; 32]
+  @match let o empty_output()
+  @match defer blake3_wipe_output(mut o)
+  @match eval root_into(h, mut o)
+  @match eval words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @done
+  @from std.hash.Blake3.finish_into(h: std.hash.Blake3, mut out: [u8])
+  @match let o empty_output()
+  @match defer blake3_wipe_output(mut o)
+  @match eval root_into(h, mut o)
+  @match eval root_bytes(o, mut out)
+  @match end
+  @done
+  @from std.hash.Blake3.push_subtree_cv(mut h: std.hash.Blake3, cv: [u32; 8], shift: u64) requires h.blocks == 0 && h.block_len == 0 && shift < 54 && (h.chunks & ((1u64 << shift) - 1u64)) == 0 && h.chunks < (1u64 << 54) - (1u64 << shift)
+  @match eval std.hash.push_subtree_cv(mut h, cv, shift)
+  @done
+  @from std.hash.blake3_subtree_cv(bytes: [u8], counter: u64) -> [u32; 8] requires bytes.len >= BLAKE3_CHUNK_LEN && (bytes.len & (BLAKE3_CHUNK_LEN - 1u64)) == 0u64 && ((bytes.len >> 10u64) & ((bytes.len >> 10u64) - 1u64)) == 0u64 && (counter & ((bytes.len >> 10u64) - 1u64)) == 0u64
+  @match eval subtree_cv(IV, 0, bytes, counter)
+  @done
+  @from hash_single_chunk(key: [u32; 8], flags: u32, bytes: [u8]) -> [u8; 32] requires bytes.len <= CHUNK_LEN
+  @match eval words_to_bytes32(compress_partial_chunk(key, flags, bytes, 0, ROOT))
+  @done
+  @from std.hash.Blake3.reset(mut h: std.hash.Blake3)
+  @match set h.cv h.key
+  @save resetBlock set h.block_len
+  @save resetBlocks set h.blocks
+  @save resetChunks set h.chunks
+  @save resetDepth set h.depth
+  @done
+  @from derive_key_cv(context: [u8]) -> [u32; 8]
+  @bind context.len |context|
+  @save shortContext if
+  @match eval derive_key_cv_short(context)
+  @match else
+  @match eval derive_key_cv_long(context)
+  @match end
+  @done
+  @from std.hash.blake3_chunk_cv(bytes: [u8], counter: u64) -> [u32; 8] requires bytes.len <= BLAKE3_CHUNK_LEN
+  @bind bytes.len |data|
+  @save completeChunk if
+  @match eval compress_chunk(IV, bytes, 0, counter, 0)
+  @match else
+  @match eval compress_partial_chunk(IV, 0, bytes, counter, 0)
+  @match end
+  @done
+}

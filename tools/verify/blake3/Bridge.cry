@@ -1,0 +1,56 @@
+module Bridge where
+import Blake3
+
+// The compression oracle shared with the byte-oriented induction. On a
+// reachable call the natural counter and length fit these fixed-width fields.
+byteCompress : Bytes 32 -> Bytes 64 -> Count -> W -> W -> Bytes 64
+byteCompress key block t len flags =
+  encode (compress (decode`{8} key) (decode`{16} block) t len flags)
+
+byteChain : Bytes 32 -> Bytes 64 -> Count -> W -> W -> Bytes 32
+byteChain key block t len flags = take (byteCompress key block t len flags)
+
+property keyBytes k = encode (decode`{8} k) == k
+property blockWords b = decode`{16} (encode b) == b
+property cvBytes k m t n f =
+  encode (nodeCV (t,m,k,n,f)) == byteChain (encode k) (encode m) t n f
+property outputBytes k m t n f i =
+  outputBlock (t,m,k,n,f) i == byteCompress (encode k) (encode m) i n (f || 8)
+property parentBytes k f left right =
+  encode (parentCV k f left right) ==
+    byteChain (encode k) (encode left # encode right) 0 64 (f || 4)
+property fullLeaf k f t bytes =
+  fullCV k f t bytes == nodeCV (chunkNode k f t bytes 1024)
+property blockFlags f i =
+  if i < 15 then chunkFlags f i 15 == (f || (if i == 0 then 1 else 0))
+  else True
+property endFlags f i =
+  chunkFlags f i i == (f || (if i == 0 then 1 else 0) || 2)
+property paddingBytes bytes n =
+  encode (padded bytes n) == [if i < n then b else 0 | b <- bytes | i <- [0..63]]
+
+// Arithmetic used in the extracted control expressions. Shifted values
+// on the left are words. Bounds in the induction rule out lost high bits.
+property staticViews (n : Count) =
+  ((n && 3) == n % 4) /\ ((n && 7) == n % 8) /\ ((n && 15) == n % 16) /\
+  ((n && 4095) == n % 4096) /\ ((n && 16383) == n % 16384) /\
+  ((n >> 6) == n / 64) /\ ((n << 6) == n * 64) /\
+  ((n >> 12) == n / 4096) /\ ((n >> 32) == n / 4294967296) /\
+  ((n >> 2) == n / 4) /\ ((n >> 4) == n / 16) /\ ((n >> 10) == n / 1024) /\
+  ((n << 2) == n * 4) /\ ((n << 4) == n * 16) /\ ((n << 10) == n * 1024) /\
+  ((n << 12) == n * 4096)
+
+
+// For the exact widths used by the partial and full chunk kernels, the
+// final-block arithmetic cannot wrap. The counter halves reassemble exactly.
+property parts (n : Count) =
+  if n <= 1024 then
+    (i < 16) /\ (len <= 64) /\ ((n == 0) == (len == 0)) /\
+    (i*64+len == n) /\ (((zero : W) # drop`{32} len) == len)
+  else True
+  where
+    i = if n == 0 then 0 else (n-1)/64
+    len = n-64*i
+
+property counterHalves (t : Count) =
+  (drop`{32} (t >> 32) # drop`{32} t) == t

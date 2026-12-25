@@ -1,0 +1,282 @@
+include "Forest.dfy"
+include "Reference.dfy"
+
+module Storage {
+  import opened Tree
+  import opened Forest
+  import opened Reference
+
+  const MaxChunks: nat := 0x40000000000000
+  const Limit: nat := 0x10000000000000000
+
+  lemma Capacity()
+    ensures Pow(54) == MaxChunks && 1024*MaxChunks == Limit
+    ensures Pow(0) == 1 && Pow(1) == 2 && Pow(2) == 4 && Pow(3) == 8 && Pow(4) == 16
+    ensures Pow(8) == 256 && Pow(9) == 512 && Pow(10) == 1024
+  {
+    assert Pow(0) == 1;
+    assert Pow(1) == 2;
+    assert Pow(2) == 4;
+    PowAdd(2,1);
+    PowAdd(2,2);
+    PowAdd(4,4);
+    PowAdd(8,1);
+    PowAdd(8,2);
+    PowAdd(10,10);
+    PowAdd(20,20);
+    PowAdd(40,10);
+    PowAdd(50,4);
+  }
+
+  // Logical stacks in Tree.dfy point to the newest subtree first.
+  // Blood stores its live prefix in the opposite order, as chaining values.
+  ghost function Store(m: Mode, s: Stack): seq<CV>
+    ensures |Store(m,s)| == |s|
+  {
+    if s == [] then [] else Store(m,s[1..])+[ValueOf(m,s[0])]
+  }
+
+  lemma Top(m: Mode, s: Stack)
+    requires s != []
+    ensures Store(m,s)[|s|-1] == ValueOf(m,s[0])
+    ensures Store(m,s)[..|s|-1] == Store(m,s[1..])
+  {
+    assert Store(m,s) == Store(m,s[1..])+[ValueOf(m,s[0])];
+  }
+
+  // pop from the physical stack, placing the older value on the left
+  ghost function Merge(m: Mode, stack: seq<CV>, cv: CV, k: nat): seq<CV>
+    requires k <= |stack|
+    decreases k
+  {
+    if k == 0 then stack + [cv] else
+      var d := |stack|-1;
+      Merge(m,stack[..d],Chain(m.compress,Parent(m,stack[d],cv)),k-1)
+  }
+
+  lemma {:isolate_assertions} MergeCorrect(m: Mode, s: Stack, t: T, k: nat)
+    requires k <= |s|
+    ensures Merge(m,Store(m,s),ValueOf(m,t),k) == Store(m,Carry(s,t,k))
+    decreases k
+  {
+    if k > 0 {
+      Top(m,s);
+      var l := s[0];
+      var r := ValueOf(m,t);
+      var x := Chain(m.compress,Parent(m,ValueOf(m,l),r));
+      assert x == ValueOf(m,Join(l,t));
+      assert Merge(m,Store(m,s),r,k) == Merge(m,Store(m,s[1..]),x,k-1);
+      assert Carry(s,t,k) == Carry(s[1..],Join(l,t),k-1);
+      MergeCorrect(m,s[1..],Join(l,t),k-1);
+      assert Merge(m,Store(m,s[1..]),x,k-1) == Store(m,Carry(s[1..],Join(l,t),k-1));
+      assert Merge(m,Store(m,s),r,k) == Store(m,Carry(s,t,k));
+    } else {
+      assert ([t]+s)[1..] == s;
+      assert ([t]+s)[0] == t;
+      assert Store(m,[t]+s) == Store(m,s)+[ValueOf(m,t)];
+      assert Carry(s,t,0) == [t]+s;
+      assert Merge(m,Store(m,s),ValueOf(m,t),0) == Store(m,s)+[ValueOf(m,t)];
+      assert Merge(m,Store(m,s),ValueOf(m,t),k) == Store(m,Carry(s,t,k));
+    }
+  }
+
+  ghost function Ctz(n: nat): nat {
+    if n == 0 then 64 else Zeros(n)
+  }
+
+  @from push_cv(mut h: std.hash.Blake3, cv_in: [u32; 8])
+  lemma PutChunk(m: Mode, stack: seq<CV>, n: nat, value: CV)
+      returns (next: nat, cells: seq<CV>)
+    requires |stack| <= 54 && n+1 < MaxChunks
+    requires Zeros(n+1) <= |stack| && |stack|-Zeros(n+1) < 54
+    ensures next == n+1
+    ensures cells == Merge(m,stack,value,Zeros(n+1)) && |cells| <= 54
+  {
+    @bind h.chunks n
+    @bind h.depth depth
+    @match let cv cv_in
+    var cv := value;
+    var depth := |stack|;
+    next := @{set h.chunks};
+    @bind h.chunks next
+    var count := @{for i 0};
+    assert count == Zeros(n+1);
+    var i := 0;
+    assert stack[..depth] == stack;
+    while i < count
+      invariant 0 <= i <= count && depth+i == |stack|
+      invariant Merge(m,stack[..depth],cv,count-i) == Merge(m,stack,value,count)
+    {
+      var prev := stack[..depth];
+      assert prev[depth-1] == stack[depth-1];
+      assert prev[..depth-1] == stack[..depth-1];
+      assert Merge(m,prev,cv,count-i) ==
+        Merge(m,prev[..depth-1],Chain(m.compress,Parent(m,prev[depth-1],cv)),count-i-1);
+      depth := @{set h.depth};
+      @match set cv parent_cv(h.stack[h.depth], cv, h.key, h.flags)
+      cv := Chain(m.compress,Parent(m,stack[depth],cv));
+      i := i+1;
+    }
+    @match end
+    assert @{assert};
+    @match set h.stack[h.depth] cv
+    cells := stack[..depth]+[cv];
+    depth := @{set h.depth};
+    assert depth == |cells|;
+    @match if blake3_is_keyed(h.flags)
+    @match eval blake3_wipe_words(mut cv)
+    @match end
+  }
+  @done
+
+  @from push_subtree_cv(mut h: std.hash.Blake3, cv_in: [u32; 8], shift: u64)
+  lemma PutSubtree(m: Mode, stack: seq<CV>, n: nat, value: CV, shift: nat)
+      returns (next: nat, cells: seq<CV>)
+    requires |stack| <= 54 && n+Pow(shift) < MaxChunks
+    requires shift < 54 && n % Pow(shift) == 0
+    requires Zeros((n+Pow(shift))/Pow(shift)) <= |stack| && |stack|-Zeros((n+Pow(shift))/Pow(shift)) < 54
+    ensures next == n+Pow(shift)
+    ensures cells == Merge(m,stack,value,Zeros((n+Pow(shift))/Pow(shift))) && |cells| <= 54
+  {
+    @bind h.chunks n
+    @bind h.depth depth
+    @bind shift shift
+    @bind merges merges
+    @match let cv cv_in
+    var cv := value;
+    var depth := |stack|;
+    next := @{set h.chunks};
+    @bind h.chunks next
+    var merges := @{let merges};
+    var count := @{for i 0};
+    assert count == Zeros((n+Pow(shift))/Pow(shift));
+    var i := 0;
+    assert stack[..depth] == stack;
+    while i < count
+      invariant 0 <= i <= count && depth+i == |stack|
+      invariant Merge(m,stack[..depth],cv,count-i) == Merge(m,stack,value,count)
+    {
+      var prev := stack[..depth];
+      assert prev[depth-1] == stack[depth-1];
+      assert prev[..depth-1] == stack[..depth-1];
+      assert Merge(m,prev,cv,count-i) ==
+        Merge(m,prev[..depth-1],Chain(m.compress,Parent(m,prev[depth-1],cv)),count-i-1);
+      depth := @{set h.depth};
+      @match set cv parent_cv(h.stack[h.depth], cv, h.key, h.flags)
+      cv := Chain(m.compress,Parent(m,stack[depth],cv));
+      i := i+1;
+    }
+    assert depth < 54;
+    @match end
+    @match set h.stack[h.depth] cv
+    cells := stack[..depth]+[cv];
+    depth := @{set h.depth};
+    assert depth == |cells|;
+    @match if blake3_is_keyed(h.flags)
+    @match eval blake3_wipe_words(mut cv)
+    @match end
+  }
+  @done
+
+  lemma PushCV(m: Mode, s: Stack, n: nat, t: T) returns (out: Stack)
+    requires Digits(s,1,n) && n+1 < MaxChunks
+    requires Canonical(t) && |Leaves(t)| == 1
+    ensures Zeros(n+1) <= |s| && |s|-Zeros(n+1) < 54
+    ensures |out| <= 54
+    ensures out == Carry(s,t,Zeros(n+1))
+    ensures Store(m,out) == Merge(m,Store(m,s),ValueOf(m,t),Zeros(n+1))
+    ensures Digits(out,1,n+1) && Flatten(out) == Flatten(s)+Leaves(t)
+  {
+    Capacity();
+    assert Power(1);
+    Push(s,t,1,n);
+    out := Carry(s,t,Zeros(n+1));
+    MergeCorrect(m,s,t,Zeros(n+1));
+    CarryLength(s,t,Zeros(n+1));
+    StackBound(out,1,n+1,54);
+    StackBound(s,1,n,54);
+    var next, cells := PutChunk(m,Store(m,s),n,ValueOf(m,t));
+    assert cells == Store(m,out);
+  }
+
+  lemma Nonnegative(a: nat, b: nat)
+    ensures a*b >= 0
+    decreases a
+  {
+    if a > 0 {
+      Nonnegative(a-1,b);
+      assert a*b == (a-1)*b+b;
+    }
+  }
+
+  lemma Increasing(a: nat, b: nat, w: nat)
+    requires a < b && w > 0
+    ensures a*w < b*w && (a+1)*w <= b*w
+  {
+    assert b*w - (a+1)*w == (b-a-1)*w;
+    Nonnegative(b-a-1,w);
+    assert (a+1)*w == a*w+w;
+  }
+
+  lemma AlignedCount(n: nat, w: nat)
+    requires w > 0 && n % w == 0
+    ensures n == (n/w)*w
+    ensures n+w == (n/w+1)*w && (n+w)/w == n/w+1
+  {
+    assert n == (n/w)*w;
+    var want := n/w+1;
+    var q := (n+w)/w;
+    assert n+w == want*w;
+    assert n+w == q*w + (n+w)%w;
+    if q < want {
+      Increasing(q,want,w);
+      assert q*w+w == (q+1)*w;
+      assert false;
+    } else if q > want {
+      Increasing(want,q,w);
+      assert false;
+    }
+  }
+
+  lemma {:fuel Pow,0,0} {:fuel Digits,0,0} {:fuel Carry,0,0} PushSubtree(m: Mode, s: Stack, n: nat, t: T, shift: nat) returns (out: Stack)
+    requires Digits(s,1,n) && n+Pow(shift) < MaxChunks
+    requires shift < 54 && n % Pow(shift) == 0
+    requires Canonical(t) && |Leaves(t)| == Pow(shift)
+    ensures Zeros((n+Pow(shift))/Pow(shift)) <= |s|
+    ensures |s|-Zeros((n+Pow(shift))/Pow(shift)) < 54
+    ensures |out| <= 54
+    ensures out == Carry(s,t,Zeros((n+Pow(shift))/Pow(shift)))
+    ensures Store(m,out) == Merge(m,Store(m,s),ValueOf(m,t),Zeros((n+Pow(shift))/Pow(shift)))
+    ensures Digits(out,1,n+Pow(shift)) && Flatten(out) == Flatten(s)+Leaves(t)
+  {
+    Capacity();
+    var w := Pow(shift);
+    var high := n/w;
+    AlignedCount(n,w);
+    PushAligned(s,high,t,shift,54);
+    out := Carry(s,t,Zeros(high+1));
+    MergeCorrect(m,s,t,Zeros(high+1));
+    CarryLength(s,t,Zeros(high+1));
+    StackBound(s,1,n,54);
+    var next, cells := PutSubtree(m,Store(m,s),n,ValueOf(m,t),shift);
+    assert cells == Store(m,out);
+  }
+
+  // Unlike Merge this fold leaves its last compression pending. Both
+  // finish and finish_into must be able to substitute an output counter.
+  ghost function RightEdge(m: Mode, stack: seq<CV>, node: Node): Node {
+    if stack == [] then node else
+      var d := |stack|-1;
+      RightEdge(m,stack[..d],Parent(m,stack[d],Chain(m.compress,node)))
+  }
+
+  lemma RightEdgeCorrect(m: Mode, s: Stack, t: T)
+    ensures RightEdge(m,Store(m,s),Eval(m,t)) == Eval(m,Fold(s,t))
+    decreases |s|
+  {
+    if s != [] {
+      Top(m,s);
+      RightEdgeCorrect(m,s[1..],Join(s[0],t));
+    }
+  }
+}

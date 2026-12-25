@@ -1,0 +1,11 @@
+// Match the entire state, including the contents of retired stack slots.
+// Inactive bytes and CVs start unconstrained. All message bytes are fresh.
+let streamSetup n project = do {
+  (h,hp) <- mutableState {{0 : Count}} {{0 : Count}} {{0 : Count}} {{0 : Count}} false;
+  (b,p) <- exactInput n;
+  llvm_execute_func [hp,p,llvm_term n];
+  llvm_points_to hp (llvm_term (project h b));
+  done;
+};
+let streamAt n project deps =
+  llvm_verify mod "blood$std.hash.Blake3.update$726f105390f105263c5557230f059315" deps false (streamSetup n project) links;

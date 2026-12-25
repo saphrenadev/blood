@@ -1,0 +1,262 @@
+include "Stack.dfy"
+
+module State {
+  import opened Tree
+  import opened Reference
+  import opened Storage
+
+  // 'stack' records provenance. Its actual live prefix is Store(m,stack).
+  // 'block' contains only initialized live bytes. Unused bytes and inactive
+  // CV slots are not needed by the invariant, including just after reset.
+  datatype S = H(chunks: nat, stack: Stack, blocks: nat, cv: CV, block: Bytes)
+
+  ghost predicate Aligned(h: S) {
+    h.blocks == 0 && h.block == []
+  }
+
+  ghost predicate Valid(m: Mode, h: S, data: Bytes) {
+    |data| < Limit && h.blocks < 16 && |h.block| <= 64 &&
+    |data| == 1024*h.chunks + 64*h.blocks + |h.block| &&
+    |h.stack| <= 54 && Digits(h.stack,1,h.chunks) &&
+    Flatten(h.stack) == Complete(data[..1024*h.chunks],0) &&
+    h.cv == Prefix(m,h.chunks,data[1024*h.chunks..1024*h.chunks+64*h.blocks]) &&
+    h.block == data[1024*h.chunks+64*h.blocks..]
+  }
+
+  // Calling push_subtree_cv leaves a different valid but non-finalizable
+  // state. The caller must supply another byte before finalization.
+  ghost predicate Ready(m: Mode, h: S, data: Bytes) {
+    Valid(m,h,data) && (data == [] || h.block != [])
+  }
+
+  ghost function Empty(m: Mode): S { H(0,[],0,m.key,[]) }
+
+  lemma Init(m: Mode)
+    ensures Ready(m,Empty(m),[])
+  {
+    PrefixEmpty(m,0);
+    assert Complete([],0) == [];
+  }
+
+  lemma Fill(m: Mode, h: S, data: Bytes, more: Bytes) returns (out: S)
+    requires Valid(m,h,data) && |h.block|+|more| <= 64
+    requires |data|+|more| < Limit
+    ensures out == h.(block := h.block+more)
+    ensures Valid(m,out,data+more)
+    ensures more != [] ==> Ready(m,out,data+more)
+  {
+    var j := 1024*h.chunks;
+    var p := j+64*h.blocks;
+    out := h.(block := h.block+more);
+    assert |out.block| == %{fillLength};
+    assert (data+more)[..j] == data[..j];
+    assert (data+more)[j..p] == data[j..p];
+    assert (data+more)[p..] == data[p..]+more;
+  }
+
+  lemma {:isolate_assertions} AddBlock(m: Mode, t: nat, prev: Bytes, b: Block)
+    requires |prev| % 64 == 0
+    ensures Prefix(m,t,prev+b) == FoldBlock(m,t,Prefix(m,t,prev),b,|prev|/64)
+  {
+    var data := prev+b;
+    var j := |data|-64;
+    assert j == |prev|;
+    assert data[..j] == prev && data[j..] == b;
+    PrefixStep(m,t,data);
+    assert Prefix(m,t,data) == FoldBlock(m,t,Prefix(m,t,data[..j]),data[j..],j/64);
+    assert Prefix(m,t,data) == FoldBlock(m,t,Prefix(m,t,prev),b,|prev|/64);
+  }
+
+  lemma Last(m: Mode, n: nat, prev: Bytes, b: Bytes)
+    requires |prev| % 64 == 0 && |b| <= 64
+    requires |b| > 0 || prev == []
+    ensures LeafNode(m,Chunk(n,prev+b)) ==
+      N(Prefix(m,n,prev), Pad(b), n, |b|, m.flags | Start(|prev|/64) | 2)
+  {
+    assert LastStart(|prev+b|,64) == |prev|;
+    assert (prev+b)[..|prev|] == prev && (prev+b)[|prev|..] == b;
+  }
+
+  lemma NoBuffer(m: Mode, h: S, data: Bytes)
+    requires h.block == [] && h.blocks < 16 && |data| < Limit
+    requires |data| == 1024*h.chunks+64*h.blocks
+    requires |h.stack| <= 54 && Digits(h.stack,1,h.chunks)
+    requires Flatten(h.stack) == Complete(data[..1024*h.chunks],0)
+    requires h.cv == Prefix(m,h.chunks,data[1024*h.chunks..])
+    ensures Valid(m,h,data)
+  {
+    assert data[|data|..] == [];
+    assert data[1024*h.chunks..|data|] == data[1024*h.chunks..];
+  }
+
+  // This step is used for both a direct load and a flushed waiting block.
+  // The caller retains any later bytes, including the last full block.
+  lemma {:isolate_assertions} Absorb(m: Mode, h: S, data: Bytes, b: Block) returns (out: S)
+    requires Valid(m,h,data) && h.block == [] && |data|+64 < Limit
+    ensures Valid(m,out,data+b) && out.block == []
+    ensures h.blocks == 15 ==> Aligned(out) && out.chunks == h.chunks+1
+    ensures h.blocks < 15 ==> out.blocks == h.blocks+1 && out.chunks == h.chunks
+  {
+    var last := %{chunkLast};
+    var flags := m.flags | Start(h.blocks) | 2;
+    var cv := if last then Chain(m.compress,N(h.cv,b,h.chunks,64,flags))
+              else FoldBlock(m,h.chunks,h.cv,b,h.blocks);
+    var j := h.chunks*1024;
+    var prev := data[j..];
+    assert j+64*h.blocks == |data|;
+    assert data[j..|data|] == data[j..];
+    assert h.cv == Prefix(m,h.chunks,prev);
+    assert (data+b)[..j] == data[..j];
+    assert (data+b)[j..] == prev+b;
+    assert |prev|/64 == h.blocks;
+    assert Start(|prev|/64) == Start(h.blocks);
+    if %{commitChunk} {
+      var t := Leaf(Chunk(h.chunks,prev+b));
+      Last(m,h.chunks,prev,b);
+      assert Pad(b) == b;
+      assert LeafNode(m,Chunk(h.chunks,prev+b)) ==
+        N(Prefix(m,h.chunks,prev), Pad(b), h.chunks, |b|, m.flags | Start(|prev|/64) | 2);
+      assert flags == m.flags | Start(|prev|/64) | 2;
+      assert Eval(m,t) == LeafNode(m,Chunk(h.chunks,prev+b));
+      assert Eval(m,t) == N(h.cv,b,h.chunks,64,flags);
+      assert cv == ValueOf(m,t);
+      var s := PushCV(m,h.stack,h.chunks,t);
+      PrefixEmpty(m,h.chunks+1);
+      out := H(h.chunks+1,s,%{endBlocks},m.key,[]);
+      Append(data[..j],prev+b,0);
+      Single(prev+b,h.chunks);
+      assert data+b == data[..j]+(prev+b);
+      assert (data+b)[..|data+b|] == data+b && (data+b)[|data+b|..] == [];
+      assert 1024*out.chunks == |data+b| && out.blocks == 0;
+      assert Complete(data+b,0) == Complete(data[..j],0)+Leaves(t);
+      assert Flatten(out.stack) == Complete(data+b,0);
+      NoBuffer(m,out,data+b);
+    } else {
+      AddBlock(m,h.chunks,prev,b);
+      assert Prefix(m,h.chunks,prev+b) == FoldBlock(m,h.chunks,Prefix(m,h.chunks,prev),b,|prev|/64);
+      assert Prefix(m,h.chunks,prev+b) == FoldBlock(m,h.chunks,h.cv,b,h.blocks);
+      FoldEquals(m,h.chunks,h.cv,b,h.blocks);
+      assert cv == FoldBlock(m,h.chunks,h.cv,b,h.blocks);
+      assert cv == Prefix(m,h.chunks,prev+b);
+      out := h.(blocks := %{nextBlocks},cv := cv);
+      assert out.chunks == h.chunks && out.stack == h.stack;
+      assert out.cv == Prefix(m,out.chunks,(data+b)[j..]);
+      NoBuffer(m,out,data+b);
+    }
+  }
+
+  lemma Flush(m: Mode, h: S, data: Bytes) returns (out: S)
+    requires Valid(m,h,data) && |h.block| == 64
+    ensures Valid(m,out,data) && out.block == []
+  {
+    var j := |data|-64;
+    assert %{isFull} && %{clearBlock} == 0;
+    var start := 1024*h.chunks;
+    var initial := h.(block := []);
+    assert data[..j][..start] == data[..start];
+    assert data[..j][start..j] == data[start..j];
+    assert data == data[..j]+h.block;
+    out := Absorb(m,initial,data[..j],h.block);
+  }
+
+  ghost function RootInto(m: Mode, h: S): Node
+    requires |h.block| <= 64
+  {
+    var o := N(h.cv,Pad(h.block),h.chunks,|h.block|,m.flags | Start(h.blocks) | 2);
+    RightEdge(m,Store(m,h.stack),o)
+  }
+
+  lemma {:fuel RightEdge,0,0} RootOfLeaf(m: Mode, h: S, o: Node)
+    requires |h.block| <= 64
+    requires o == N(h.cv,Pad(h.block),h.chunks,|h.block|,m.flags | Start(h.blocks) | 2)
+    ensures RootInto(m,h) == RightEdge(m,Store(m,h.stack),o)
+  {}
+
+  lemma FinalTree(m: Mode, s: Stack, n: nat, t: T, data: Bytes)
+    requires Digits(s,1,n) && t.Leaf?
+    requires Parts(data) == Flatten(s)+Leaves(t)
+    ensures RightEdge(m,Store(m,s),Eval(m,t)) == Root(m,data)
+  {
+    RightEdgeCorrect(m,s,t);
+    assert Pow(0) == 1;
+    assert Power(1);
+    Finish(s,1,n,t);
+    Unique(Fold(s,t),TreeOf(Parts(data)));
+  }
+
+  lemma {:isolate_assertions} {:fuel Digits,0,0} {:fuel RightEdge,0,0} Finalize(m: Mode, h: S, data: Bytes)
+    requires Ready(m,h,data)
+    ensures RootInto(m,h) == Root(m,data)
+  {
+    var j := 1024*h.chunks;
+    var p := j+64*h.blocks;
+    var prev := data[j..p];
+    assert data[j..] == prev+h.block;
+    assert LastStart(|data|,1024) == j;
+    var t := Leaf(Chunk(h.chunks,data[j..]));
+    Last(m,h.chunks,prev,h.block);
+    assert h.cv == Prefix(m,h.chunks,prev);
+    assert |prev|/64 == h.blocks;
+    assert Start(|prev|/64) == Start(h.blocks);
+    assert LeafNode(m,Chunk(h.chunks,prev+h.block)) ==
+      N(Prefix(m,h.chunks,prev), Pad(h.block), h.chunks, |h.block|, m.flags | Start(|prev|/64) | 2);
+    assert t == Leaf(Chunk(h.chunks,prev+h.block));
+    assert Eval(m,t) == LeafNode(m,Chunk(h.chunks,prev+h.block));
+    assert Eval(m,t) == N(h.cv,Pad(h.block),h.chunks,|h.block|,m.flags | Start(h.blocks) | 2);
+    assert Parts(data) == Flatten(h.stack)+Leaves(t);
+    FinalTree(m,h.stack,h.chunks,t,data);
+    assert RightEdge(m,Store(m,h.stack),Eval(m,t)) == Root(m,data);
+    RootOfLeaf(m,h,Eval(m,t));
+  }
+
+  lemma StartBit(i: nat)
+    ensures Start(i) == (if %{start} then %{first} else %{later})
+  {}
+
+  @from start_flag(blocks: u64) -> u32
+  @bind blocks i
+  @save start if
+  @save first eval
+  @match else
+  @save later eval
+  @match end
+  @done
+  @from absorb_block_at(mut h: std.hash.Blake3, bytes: [u8], at: u64) requires at <= bytes.len && BLOCK_LEN <= bytes.len - at
+  @bind h.blocks h.blocks
+  @bind last last
+  @save chunkLast let last
+  @match let flags h.flags | start_flag(h.blocks) | if last { CHUNK_END } else { 0 }
+  @match let cv mix_cv_x4( std.simd.u32x4.load_slice(h.cv, 0), std.simd.u32x4.load_slice(h.cv, 4), std.simd.u32x4.load(bytes, at), std.simd.u32x4.load(bytes, at + 16u64), std.simd.u32x4.load(bytes, at + 32u64), std.simd.u32x4.load(bytes, at + 48u64), h.chunks.to_u32(), (h.chunks >> 32).to_u32(), 64u32, flags)
+  @match set h.cv cv_x4_to_words(cv)
+  @match if blake3_is_keyed(h.flags)
+  @match eval blake3_wipe_x4(mut cv)
+  @match end
+  @save commitChunk if
+  @match eval end_chunk(mut h)
+  @match else
+  @save nextBlocks set h.blocks
+  @match end
+  @done
+  @from end_chunk(mut h: std.hash.Blake3)
+  @match let cv h.cv
+  @match eval push_cv(mut h, cv)
+  @match set h.cv h.key
+  @save endBlocks set h.blocks
+  @match if blake3_is_keyed(h.flags)
+  @match eval blake3_wipe_words(mut cv)
+  @match end
+  @done
+  @from flush_waiting_block(mut h: std.hash.Blake3)
+  @bind h.block_len |h.block|
+  @save isFull if
+  @match eval absorb_block_at(mut h, h.block, 0u64)
+  @save clearBlock set h.block_len
+  @match end
+  @done
+  @from fill_waiting_block(mut h: std.hash.Blake3, bytes: [u8], at: u64, count: u64) requires at <= bytes.len && count <= bytes.len - at && h.block_len <= BLOCK_LEN && count <= BLOCK_LEN - h.block_len
+  @bind h.block_len |h.block|
+  @bind count |more|
+  @match eval copy_short_bytes(mut h.block, h.block_len, bytes, at, count)
+  @save fillLength set h.block_len
+  @done
+}

@@ -1,0 +1,56 @@
+import "Multi.cry";
+let multiSetup n node keyed = do {
+  if keyed then normalCall else return ();
+  out <- llvm_alloc digestType;
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "flags" i32;
+  (bytes,p) <- exactInput n;
+  llvm_execute_func [out,kp,llvm_term f,p,llvm_term n];
+  let result = node k f bytes;
+  llvm_points_to out (llvm_term {{ digest result }});
+  if keyed then tlsClean else return ();
+};
+let multiApi n node keyed = do {
+  out <- llvm_alloc digestType;
+  (bytes,p) <- exactInput n;
+  if keyed then do {
+    normalCall;
+    (k,kp) <- byteInput "key" 32;
+    llvm_execute_func [out,kp,p,llvm_term n];
+    let result = node {{ decode`{8} k }} {{16 : W}} bytes;
+    llvm_points_to out (llvm_term {{ digest result }});
+    tlsClean;
+  } else do {
+    llvm_execute_func [out,p,llvm_term n];
+    let result = node {{ iv }} {{0 : W}} bytes;
+    llvm_points_to out (llvm_term {{ digest result }});
+  };
+};
+let proveMulti n node deps = do {
+  direct <- llvm_verify mod "blood$std.hash.hash_multi_chunk$86ca84bc889370f665c300ee85bb9ff7" deps false (multiSetup n node false) links;
+  mac <- llvm_verify mod "blood$std.hash.hash_multi_chunk_keyed$7dfe97161f0efe1a097fd61725a04fc3" deps false (multiSetup n node true) links;
+  plain <- llvm_verify mod "blood$std.hash.blake3$e4e073a341b10b83087abcf07464358a" [direct] false (multiApi n node false) links;
+  keyed <- llvm_verify mod "blood$std.hash.blake3_keyed$15aad4c7e214ce5f3f203521b3bf8240" [mac,toWords] false (multiApi n node true) links;
+  print n;
+  return mac;
+};
+
+let checkMulti n node deps = do {
+  mac <- proveMulti n node deps;
+  return ();
+};
+
+// The caller can have extra data after the first complete chunk. No
+// memory beyond that first chunk is supplied to this particular proof.
+let headSpec = do {
+  out <- llvm_alloc cvType;
+  (k,kp) <- keyInput "key";
+  (b,p) <- byteInput "first chunk" 1024;
+  (loc,site) <- blameArgs;
+  len <- llvm_fresh_var "slice length" i64;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_precond {{ (len >= 1024) && (len < 0x8000000000000000) }};
+  llvm_execute_func [out,kp,p,llvm_term len,zero64,zero64,llvm_term f,loc,site];
+  llvm_points_to out (llvm_term {{ fullCV k f 0 b }});
+};
+headChunk <- llvm_verify mod "blood$std.hash.compress_chunk$91211b463fcaed8167e96fdb5b0ef91b" [rowsCV] false headSpec links;

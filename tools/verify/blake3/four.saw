@@ -1,0 +1,12 @@
+// The subtree API keeps the four-lane CVs transposed.
+let interleavedSpec = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 (llvm_array 4 i32));
+  (k,kp) <- keyInput "key";
+  (b,p) <- byteInput "batch" 4096;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "base" i64;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,kp,p,llvm_term {{4096 : Count}},zero64,llvm_term t,llvm_term f,loc,site];
+  llvm_points_to out (llvm_term {{ transpose (batchCVs`{4} k f t b) }});
+};
+interleaved4 <- llvm_verify mod "blood$std.hash.compress_4chunks_x4$cf149ab60991debc5ce3886439930191" [mix4] false interleavedSpec links;

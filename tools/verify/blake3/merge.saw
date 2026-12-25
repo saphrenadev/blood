@@ -1,0 +1,33 @@
+import "Stream.cry";
+// Every legal pair of stack slots. The postcondition covers all untouched
+// slots too. The key is splatted at the four-wide call site.
+let mergeWide i = do {
+  let ty = llvm_array 9 (llvm_array 8 (llvm_array 16 i32));
+  (k,kp) <- keyInput "key";
+  p <- llvm_alloc ty;
+  xs <- llvm_fresh_var "stack" ty;
+  llvm_points_to p (llvm_term xs);
+  f <- llvm_fresh_var "flags" i32;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [kp,p,llvm_term i,llvm_term f,loc,site];
+  llvm_points_to p (llvm_term {{ merge16 xs i k f }});
+  done;
+};
+let mergeNarrow i = do {
+  let ty = llvm_array 11 (llvm_array 8 (llvm_array 4 i32));
+  k <- llvm_fresh_var "key" (llvm_array 8 i32);
+  kp <- llvm_alloc_readonly_aligned 16 (llvm_array 8 (llvm_array 4 i32));
+  llvm_points_to kp (llvm_term {{ transpose [k,k,k,k] }});
+  p <- llvm_alloc_aligned 16 ty;
+  xs <- llvm_fresh_var "stack" ty;
+  llvm_points_to p (llvm_term xs);
+  f <- llvm_fresh_var "flags" i32;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [kp,p,llvm_term i,llvm_term f,loc,site];
+  llvm_points_to p (llvm_term {{ merge4 xs i k f }});
+  done;
+};
+merged4 <- for (eval_list {{ [0..9] : [10]Count }}) (\i ->
+  llvm_verify mod "blood$std.hash.merge_gstack4_top$b4d43c4cbb8799835795fa7b156385ed" [mix4] false (mergeNarrow i) links);
+merged16 <- for (eval_list {{ [0..7] : [8]Count }}) (\i ->
+  llvm_verify mod "blood$std.hash.merge_gstack_top$5e1c54221aeb2e2934d3b75904093d59" [mix8] false (mergeWide i) links);

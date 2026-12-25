@@ -1,0 +1,19 @@
+import "Cross.cry";
+let finalSetup d merges t = do {
+  n <- llvm_fresh_var "buffered" i64;
+  (h,hp) <- mutableState n {{15 : Count}} t d true;
+  (bytes,p) <- byteInput "block" 64;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [hp,p,llvm_term {{64 : Count}},zero64,loc,site];
+  llvm_points_to hp (llvm_term {{ lastBlock h bytes merges }});
+  done;
+};
+let lastAt d = llvm_verify mod "blood$std.hash.absorb_block_at$87b99574c302b8afaf3b547b8b646bca" [rowsCV,buildCV] false (finalSetup d d {{ (1 << d)-1 : Count }}) links;
+let crossSetup n i d count = do {
+  (h,hp) <- mutableState n i {{(1 << d)-1 : Count}} d true;
+  (bytes,p) <- exactInput count;
+  llvm_execute_func [hp,p,llvm_term count];
+  llvm_points_to hp (llvm_term {{ cross h (bytes#zero) count d }});
+  done;
+};
+let crossing n i d count = llvm_verify mod "blood$std.hash.Blake3.update$726f105390f105263c5557230f059315" [rowsCV,buildCV] false (crossSetup n i d count) links;

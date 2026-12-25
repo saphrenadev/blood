@@ -1,0 +1,521 @@
+include "Cursor.dfy"
+
+module Schedule {
+  import opened Tree
+  import opened Forest
+  import opened Reference
+  import opened Storage
+  import opened State
+  import opened Batches
+  import opened Cursor
+
+  lemma Multiple(x: nat, factor: nat, high: nat)
+    requires factor > 0 && x == high*factor
+    ensures x % factor == 0 && x/factor == high
+  {
+    var q := x/factor;
+    assert x == q*factor+x%factor;
+    if q < high {
+      Increasing(q,high,factor);
+      assert q*factor+factor == (q+1)*factor;
+      assert false;
+    }
+    if q > high { Increasing(high,q,factor); }
+  }
+
+  lemma ZerosAlign(n: nat, k: nat)
+    requires n == 0 || k <= Zeros(n)
+    ensures n % Pow(k) == 0
+    decreases k
+  {
+    if k > 0 {
+      if n > 0 {
+        assert n%2 == 0;
+        assert Zeros(n) == 1+Zeros(n/2);
+      }
+      ZerosAlign(n/2,k-1);
+      var q := n/2/Pow(k-1);
+      AlignedCount(n/2,Pow(k-1));
+      Double(q,k);
+      assert n == q*Pow(k);
+      Multiple(n,Pow(k),q);
+    }
+  }
+
+  lemma Alignment(n: nat, d: nat, k: nat)
+    requires n % Pow(d) == 0 && k <= Ctz(n/Pow(d))
+    ensures n % Pow(d+k) == 0
+  {
+    var high := n/Pow(d);
+    ZerosAlign(high,k);
+    AlignedCount(n,Pow(d));
+    AlignedCount(high,Pow(k));
+    PowAdd(d,k);
+    var q := high/Pow(k);
+    assert n == (q*Pow(k))*Pow(d) == q*(Pow(d)*Pow(k));
+    Multiple(n,Pow(d+k),q);
+  }
+
+  @from update_aligned_pow2_x4(mut h: std.hash.Blake3, bytes: [u8], at_in: u64, max_batches: u64, subtree_shift: u64) -> u64 requires max_batches <= GSTACK4_BATCHES
+  // Accumulate and PushGroups prove the data operations on the resulting
+  // 4-lane batch interval. This loop computes the exact interval and count.
+  lemma AlignedLoop4(m: Mode, h: S, input: Bytes, at: nat, shift: nat)
+      returns (out: S, pos: nat)
+    requires At(m,h,input,at) && Aligned(h)
+    requires 1 <= shift <= 10
+    requires h.chunks % Pow(2+shift) == 0 && |input|-at > 1024*4
+    ensures at < pos < |input| && At(m,out,input,pos) && Aligned(out)
+  {
+    Capacity();
+    @bind bytes.len |input|
+    @bind at_in at
+    @bind at pos
+    @bind len len
+    @bind batch batch
+    @bind max_batches cap
+    var len := @{let len};
+    pos := @{let at};
+    @match let kv splat_key_x4(h.key)
+    @match let gstack [[std.simd.u32x4.splat(0u32); 8]; 11]
+    @match let gdepth 0
+    var batch := @{let batch};
+    var cap := Pow(shift);
+    Value(0,2);
+    @match loop
+    while !@{if}
+      invariant 0 <= batch <= cap && at <= pos < |input|
+      invariant pos == at+1024*Units(batch,2)
+      invariant batch == 0 ==> pos == at
+      invariant batch > 0 ==> pos > at
+      decreases cap-batch
+    {
+      @match break
+      @match end
+      @match eval compress_4chunks_x4_into(mut gstack[gdepth], kv, bytes, at, h.chunks + (batch << 2), h.flags)
+      Value(batch,2);
+      Value(batch+1,2);
+      pos := @{set at};
+      batch := @{set batch};
+      @match set gdepth gdepth + 1
+      @match for _ 0 batch.trailing_zeros()
+      @match set gdepth gdepth - 1
+      @match eval merge_gstack4_top(kv, mut gstack, gdepth - 1, h.flags)
+      @match end
+      @match continue
+      @match end
+    }
+    @match eval flush_gstack4(mut h, gstack, gdepth, batch, max_batches, subtree_shift)
+    assert pos > at;
+    Cut(input,at,pos);
+    out := PushGroups(m,h,input[..at],input[at..pos],2,shift,batch);
+    @match if h.flags != 0u32
+    @match eval blake3_wipe_x4(mut kv)
+    @match for s 0 gstack.len
+    @match eval blake3_wipe_x4(mut gstack[s])
+    @match end
+    @match end
+    @match eval at
+  }
+  @done
+
+  @from update_aligned_pow2(mut h: std.hash.Blake3, bytes: [u8], at_in: u64, max_batches: u64, subtree_shift: u64) -> u64 requires max_batches <= GSTACK_BATCHES
+  // Accumulate and PushGroups prove the data operations on the resulting
+  // 16-lane batch interval. This loop computes the exact interval and count.
+  lemma AlignedLoop16(m: Mode, h: S, input: Bytes, at: nat, shift: nat)
+      returns (out: S, pos: nat)
+    requires At(m,h,input,at) && Aligned(h)
+    requires 1 <= shift <= 8
+    requires h.chunks % Pow(4+shift) == 0 && |input|-at > 1024*16
+    ensures at < pos < |input| && At(m,out,input,pos) && Aligned(out)
+  {
+    Capacity();
+    @bind bytes.len |input|
+    @bind at_in at
+    @bind at pos
+    @bind len len
+    @bind batch batch
+    @bind max_batches cap
+    var len := @{let len};
+    pos := @{let at};
+    @match let gstack [[[0u32; 16]; 8]; 9]
+    @match let gdepth 0
+    var batch := @{let batch};
+    var cap := Pow(shift);
+    Value(0,4);
+    @match loop
+    while !@{if}
+      invariant 0 <= batch <= cap && at <= pos < |input|
+      invariant pos == at+1024*Units(batch,4)
+      invariant batch == 0 ==> pos == at
+      invariant batch > 0 ==> pos > at
+      decreases cap-batch
+    {
+      @match break
+      @match end
+      @match eval compress_16chunks_into(mut gstack[gdepth], h.key, bytes, at, h.chunks + (batch << 4), h.flags)
+      Value(batch,4);
+      Value(batch+1,4);
+      pos := @{set at};
+      batch := @{set batch};
+      @match set gdepth gdepth + 1
+      @match for _ 0 batch.trailing_zeros()
+      @match set gdepth gdepth - 1
+      @match eval merge_gstack_top(h.key, mut gstack, gdepth - 1, h.flags)
+      @match end
+      @match continue
+      @match end
+    }
+    @match eval flush_gstack(mut h, gstack, gdepth, batch, max_batches, subtree_shift)
+    assert pos > at;
+    Cut(input,at,pos);
+    out := PushGroups(m,h,input[..at],input[at..pos],4,shift,batch);
+    @match if h.flags != 0u32
+    @match for s 0 gstack.len
+    @match eval blake3_wipe_g16(mut gstack[s])
+    @match end
+    @match end
+    @match eval at
+  }
+  @done
+
+  @from std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8])
+  // Relative positions after the prelude are shifted by |data|. Every
+  // remaining-byte test is therefore unchanged. The first exit preserves
+  // an imported, still unfinishable state on a zero-length call.
+  lemma Begin(m: Mode, h: S, data: Bytes, bytes: Bytes, wasm: bool)
+      returns (out: S, at: nat, small: bool)
+    requires Valid(m,h,data) && |data|+|bytes| < Limit
+    ensures At(m,out,data+bytes,at)
+    ensures bytes == [] ==> out == h && at == |data+bytes|
+    ensures at == |data+bytes| && (bytes != [] || Ready(m,h,data)) ==> Ready(m,out,data+bytes)
+    ensures at < |data+bytes| ==> small == wasm && out.block == [] && (Aligned(out) || |data+bytes|-at <= 64)
+  {
+    @bind bytes.len |bytes|
+    @bind h.block_len |h.block|
+    @bind h.blocks h.blocks
+    @bind blen blen
+    @bind len len
+    var input := data+bytes;
+    at := |data|;
+    out := h;
+    small := false;
+    assert input[..at] == data;
+    var len := @{let len};
+    if @{if} {
+      @match return
+      assert input == data;
+      return;
+    }
+    @match end
+    var blen := @{let blen};
+    if @{if} {
+      @match eval copy_short_bytes(mut h.block, blen, bytes, 0u64, len)
+      out := Fill(m,h,data,bytes);
+      assert |out.block| == @{set h.block_len};
+      at := |input|;
+      assert input[..at] == input;
+      @match return
+      return;
+    }
+    @match end
+    if @{partial?} {
+      out, at := Partial(m,h,input,at);
+    }
+    @bind at at
+    @bind len |input|
+    if @{if} {
+      @match return
+      assert false;
+    }
+    @match end
+    small := @{if};
+  }
+
+  lemma Wide4(m: Mode, h: S, input: Bytes, start: nat)
+      returns (out: S, at: nat)
+    requires At(m,h,input,start) && Aligned(h) && start < |input|
+    ensures start <= at < |input| && At(m,out,input,at) && Aligned(out)
+    ensures |input|-at <= 4*1024
+  {
+    @bind h.chunks out.chunks
+    @bind tz tz
+    @bind shift_b shift
+    Capacity();
+    out := h;
+    at := start;
+    @match loop
+    while !@{if}
+      invariant At(m,out,input,at) && Aligned(out) && start <= at < |input|
+      decreases |input|-at
+    {
+      @match break
+      @match end
+      if @{if} {
+        var tz := @{let tz};
+        var shift := @{let shift_b};
+        if @{if} {
+          @match set at update_aligned_pow2_x4(mut h, bytes, at, 1u64 << shift_b, 2 + shift_b)
+          Alignment(out.chunks,2,shift);
+          out, at := AlignedLoop4(m,out,input,at,shift);
+        } else {
+          @match else
+          @match let g compress_4chunks_x4(h.key, bytes, at, h.chunks, h.flags)
+          @match eval push_subtree_cv(mut h, collapse4_to_cv(g, h.key, h.flags), 2)
+          out := PowerSpan(m,out,input,at,2);
+          @match if h.flags != 0u32
+          @match eval blake3_wipe_x4(mut g)
+          @match end
+          at := @{set at};
+        }
+      } else {
+        @match end
+        @match else
+        @match let cvs compress_4chunks(h.key, bytes, at, h.chunks, h.flags)
+        assert @{for k 0} == 4;
+        @match eval push_cv(mut h, cvs[k])
+        out := LaneSpan(m,out,input,at,4);
+        @match end
+        @match if h.flags != 0u32
+        @match for k 0 4
+        @match eval blake3_wipe_words(mut cvs[k])
+        @match end
+        @match end
+        at := @{set at};
+      }
+      @match end
+      @match continue
+    }
+  }
+  @match end
+  @match else
+
+  lemma Wide16(m: Mode, h: S, input: Bytes, start: nat)
+      returns (out: S, at: nat)
+    requires At(m,h,input,start) && Aligned(h) && start < |input|
+    ensures start <= at < |input| && At(m,out,input,at) && Aligned(out)
+    ensures |input|-at <= 16*1024
+  {
+    @bind h.chunks out.chunks
+    @bind tz tz
+    @bind shift_b shift
+    Capacity();
+    out := h;
+    at := start;
+    @match loop
+    while !@{if}
+      invariant At(m,out,input,at) && Aligned(out) && start <= at < |input|
+      decreases |input|-at
+    {
+      @match break
+      @match end
+      if @{if} {
+        var tz := @{let tz};
+        var shift := @{let shift_b};
+        if @{if} {
+          @match set at update_aligned_pow2(mut h, bytes, at, 1u64 << shift_b, 4 + shift_b)
+          Alignment(out.chunks,4,shift);
+          out, at := AlignedLoop16(m,out,input,at,shift);
+        } else {
+          @match else
+          @match let g [[0u32; 16]; 8]
+          @match eval compress_16chunks_into(mut g, h.key, bytes, at, h.chunks, h.flags)
+          @match eval push_subtree_cv(mut h, collapse16_to_cv(g, h.key, h.flags), 4)
+          out := PowerSpan(m,out,input,at,4);
+          @match if h.flags != 0u32
+          @match eval blake3_wipe_g16(mut g)
+          @match end
+          at := @{set at};
+        }
+      @match end
+      @match else
+      } else if @{if} {
+        @match let g8 [[0u32; 8]; 8]
+        @match eval compress_8chunks_into(mut g8, h.key, bytes, at, h.chunks, h.flags)
+        @match eval push_subtree_cv(mut h, collapse8_to_cv(g8, h.key, h.flags), 3)
+        out := PowerSpan(m,out,input,at,3);
+        @match if h.flags != 0u32
+        @match eval blake3_wipe_g8(mut g8)
+        @match end
+        at := @{set at};
+      } else {
+        @match else
+        @match let g [[0u32; 16]; 8]
+        @match eval compress_16chunks_into(mut g, h.key, bytes, at, h.chunks, h.flags)
+        assert @{for k 0} == 16;
+        @match eval push_cv(mut h, extract_cv16_lane(g, k))
+        out := LaneSpan(m,out,input,at,16);
+        @match end
+        @match if h.flags != 0u32
+        @match eval blake3_wipe_g16(mut g)
+        @match end
+        at := @{set at};
+      }
+      @match end
+      @match end
+      @match continue
+    }
+  }
+  @match end
+
+  lemma Remainder(m: Mode, h: S, input: Bytes, start: nat) returns (out: S, at: nat)
+    requires At(m,h,input,start) && Aligned(h) && start < |input|
+    requires |input|-start <= 16*1024
+    ensures start <= at < |input| && At(m,out,input,at) && out.block == []
+    ensures Aligned(out) || |input|-at <= 64
+  {
+    Capacity();
+    at := start;
+    out := h;
+    @bind k k
+    if @{if} {
+      @match let g8 [[0u32; 8]; 8]
+      @match eval compress_8chunks_into(mut g8, h.key, bytes, at, h.chunks, h.flags)
+      if @{if} {
+        @match eval push_subtree_cv(mut h, collapse8_to_cv(g8, h.key, h.flags), 3)
+        out := PowerSpan(m,out,input,at,3);
+      } else {
+        @match else
+        assert @{for k 0} == 8;
+        @match eval push_cv(mut h, extract_cv8_lane(g8, k))
+        out := LaneSpan(m,out,input,at,8);
+      }
+      @match end
+      @match end
+      @match if h.flags != 0u32
+      @match eval blake3_wipe_g8(mut g8)
+      @match end
+      at := @{set at};
+    }
+    @match end
+    if @{if} {
+      @match let cv15 compress_8chunks_x8_blocks(h.key, bytes, at, h.chunks, h.flags, CHUNK_BLOCKS - 1)
+      var limit := @{for k 0};
+      assert limit == 7;
+      @match let c [ std.simd.u32x8.lane(cv15[0], k), std.simd.u32x8.lane(cv15[1], k), std.simd.u32x8.lane(cv15[2], k), std.simd.u32x8.lane(cv15[3], k), std.simd.u32x8.lane(cv15[4], k), std.simd.u32x8.lane(cv15[5], k), std.simd.u32x8.lane(cv15[6], k), std.simd.u32x8.lane(cv15[7], k), ]
+      assert forall k: nat | k < limit :: @{let o} == at+1024*k+960;
+      @match eval push_cv(mut h, compress_cv(c, load_block(bytes, o), h.chunks, BLOCK_LEN.to_u32(), h.flags | CHUNK_END))
+      @match if h.flags != 0u32
+      @match eval blake3_wipe_words(mut c)
+      @match end
+      @match end
+      @match set h.cv [ std.simd.u32x8.lane(cv15[0], 7), std.simd.u32x8.lane(cv15[1], 7), std.simd.u32x8.lane(cv15[2], 7), std.simd.u32x8.lane(cv15[3], 7), std.simd.u32x8.lane(cv15[4], 7), std.simd.u32x8.lane(cv15[5], 7), std.simd.u32x8.lane(cv15[6], 7), std.simd.u32x8.lane(cv15[7], 7), ]
+      out := ExactLanes(m,out,input,at,8);
+      @match if h.flags != 0u32
+      @match eval blake3_wipe_x8(mut cv15)
+      @match end
+      assert out.blocks == @{set h.blocks};
+      at := @{set at};
+    @match else
+    } else if @{if} {
+      @match let cvs compress_4chunks(h.key, bytes, at, h.chunks, h.flags)
+      assert @{for k 0} == 4;
+      @match eval push_cv(mut h, cvs[k])
+      out := LaneSpan(m,out,input,at,4);
+      @match end
+      @match if h.flags != 0u32
+      @match for k 0 4
+      @match eval blake3_wipe_words(mut cvs[k])
+      @match end
+      @match end
+      at := @{set at};
+    @match else
+    } else if @{if} {
+      @match let kv splat_key_x4(h.key)
+      @match let cv15 [std.simd.u32x4.splat(0u32); 8]
+      @match eval compress_4chunks_x4_blocks(mut cv15, kv, bytes, at, h.chunks, h.flags, CHUNK_BLOCKS - 1)
+      @match let cvs unpack_cv4(cv15)
+      var limit := @{for k 0};
+      assert limit == 3;
+      assert forall k: nat | k < limit :: @{let o} == at+1024*k+960;
+      @match eval push_cv(mut h, compress_cv(cvs[k], load_block(bytes, o), h.chunks, BLOCK_LEN.to_u32(), h.flags | CHUNK_END))
+      @match end
+      @match set h.cv cvs[3]
+      out := ExactLanes(m,out,input,at,4);
+      @match if h.flags != 0u32
+      @match eval blake3_wipe_x4(mut kv)
+      @match eval blake3_wipe_x4(mut cv15)
+      @match for k 0 4
+      @match eval blake3_wipe_words(mut cvs[k])
+      @match end
+      @match end
+      assert out.blocks == @{set h.blocks};
+      at := @{set at};
+    }
+  }
+  @match end
+  @match end
+  @match end
+  @match end
+
+  lemma Tail(m: Mode, h: S, input: Bytes, start: nat) returns (out: S)
+    requires At(m,h,input,start) && start < |input| && h.block == []
+    requires Aligned(h) || |input|-start <= 64
+    ensures Ready(m,out,input)
+  {
+    var at := start;
+    out := h;
+    @match loop
+    while !@{if}
+      invariant At(m,out,input,at) && at < |input| && out.block == []
+      invariant Aligned(out) || |input|-at <= 64
+      decreases |input|-at
+    {
+      @match break
+      @match end
+      @match eval push_cv(mut h, compress_chunk(h.key, bytes, at, h.chunks, h.flags))
+      out := LaneSpan(m,out,input,at,1);
+      at := @{set at};
+    }
+    @match continue
+    @match end
+    @match loop
+    while !@{if}
+      invariant At(m,out,input,at) && at < |input| && out.block == []
+      decreases |input|-at
+    {
+      @match break
+      @match end
+      @match eval absorb_block_at(mut h, bytes, at)
+      out := BlockAt(m,out,input,at);
+      at := @{set at};
+    }
+    @match continue
+    @match end
+    if @{if} {
+      @match eval flush_waiting_block(mut h)
+      @match eval fill_waiting_block(mut h, bytes, at, len - at)
+      assert out.block == [];
+      out := Copy(m,out,input,at,|input|-at);
+      assert input[..|input|] == input;
+    }
+  }
+  @match end
+  @done
+
+  lemma Update(m: Mode, h: S, data: Bytes, bytes: Bytes, wasm: bool) returns (out: S)
+    requires Valid(m,h,data) && |data|+|bytes| < Limit
+    ensures Valid(m,out,data+bytes)
+    ensures bytes == [] ==> out == h
+    ensures bytes != [] || Ready(m,h,data) ==> Ready(m,out,data+bytes)
+  {
+    var at: nat;
+    var small: bool;
+    var input := data+bytes;
+    out, at, small := Begin(m,h,data,bytes,wasm);
+    if at == |input| {
+      assert input[..at] == input;
+      return;
+    }
+    if Aligned(out) {
+      if small {
+        out, at := Wide4(m,out,input,at);
+      } else {
+        out, at := Wide16(m,out,input,at);
+        out, at := Remainder(m,out,input,at);
+      }
+    } else {
+      assert |input|-at <= 64;
+    }
+    out := Tail(m,out,input,at);
+  }
+}

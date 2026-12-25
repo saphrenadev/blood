@@ -1,0 +1,12 @@
+// One complete chunk. Counter and flags are unrestricted.
+let fullChunk = do {
+  out <- llvm_alloc (llvm_array 8 i32);
+  (k,kp) <- keyInput "key";
+  (b,p) <- byteInput "bytes" 1024;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "counter" i64;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,kp,p,llvm_term {{ 1024 : Count }},zero64,llvm_term t,llvm_term f,loc,site];
+  llvm_points_to out (llvm_term {{ fullCV k f t b }});
+};
+oneChunk <- llvm_verify mod "blood$std.hash.compress_chunk$91211b463fcaed8167e96fdb5b0ef91b" [rowsCV] false fullChunk links;

@@ -1,0 +1,6 @@
+include "paired.saw";
+left4 <- batchWindow false 0;
+right4 <- batchWindow false 1;
+partial4 <- checkAligned false left4 right4 false;
+complete4 <- checkAligned false left4 right4 true;
+print "Verified aligned pairs of four-chunk batches";

@@ -1,0 +1,174 @@
+include "Reference.dfy"
+
+// Relate both scalar chunk paths to the same sequence of nonfinal
+// blocks and an uncompressed final node, even on exact boundaries.
+module Chunks {
+  import opened Tree
+  import opened Reference
+
+  lemma {:isolate_assertions} Step(m: Mode, t: nat, data: Bytes, at: nat, prev: CV, flags: bv32) returns (cv: CV)
+    requires at % 64 == 0 && at+64 <= |data|
+    requires prev == Prefix(m,t,data[..at]) && flags == m.flags | Start(at/64)
+    ensures cv == Prefix(m,t,data[..at+64])
+  {
+    var block := data[at..at+64];
+    assert data[..at+64][..at] == data[..at];
+    assert data[..at+64][at..] == block;
+    PrefixStep(m,t,data[..at+64]);
+    FoldEquals(m,t,prev,block,at/64);
+    cv := Chain(m.compress,N(prev,block,t,64,flags));
+  }
+
+  @from mix_partial_x4( cv: [simd<u32, 4>; 2], bytes: [u8], at: u64, count: u64, c_lo: u32, c_hi: u32, flags: u32, ) -> [simd<u32, 4>; 2] requires count <= BLOCK_LEN && at <= bytes.len && count <= bytes.len - at
+  // Treat the four 128-bit loads as a 64-byte value in memory order.
+  // The LLVM proof checks the corresponding transpose and load instructions.
+  lemma PartialBlock(bytes: Bytes, at: nat, count: nat) returns (b: Block)
+    requires count <= 64 && at+count <= |bytes|
+    ensures b == Pad(bytes[at..at+count])
+  {
+    @bind count count
+    var zeros: Bytes := seq(64, i => 0);
+    b := zeros;
+    @match let z std.simd.u32x4.splat(0u32)
+    @match let mv0 z
+    @match let mv1 z
+    @match let mv2 z
+    @match let mv3 z
+    @match let buf [0u8; 64]
+    if @{if} {
+      @match set mv0 std.simd.u32x4.load(bytes, at)
+      @match set mv1 std.simd.u32x4.load(bytes, at + 16u64)
+      @match set mv2 std.simd.u32x4.load(bytes, at + 32u64)
+      @match set mv3 std.simd.u32x4.load(bytes, at + 48u64)
+      b := bytes[at..at+64];
+      assert Pad(b) == b;
+    @match else
+    } else if @{if} {
+      @match eval copy_short_bytes(mut buf, 0u64, bytes, at, count)
+      var buf := bytes[at..at+count]+zeros[count..];
+      assert zeros[count..] == seq(64-count, i => (0 as bv8));
+      @match set mv0 std.simd.u32x4.load(buf, 0u64)
+      @match set mv1 std.simd.u32x4.load(buf, 16u64)
+      @match set mv2 std.simd.u32x4.load(buf, 32u64)
+      @match set mv3 std.simd.u32x4.load(buf, 48u64)
+      b := buf;
+      @match if blake3_is_keyed(flags)
+      @match eval std.mem.volatile_zero(mut buf)
+      @match end
+    @match end
+    @match end
+    } else {
+      assert bytes[at..at+count] == [];
+    }
+    @match eval mix_cv_x4(cv[0], cv[1], mv0, mv1, mv2, mv3, c_lo, c_hi, count.to_u32(), flags)
+  }
+  @done
+
+  @from compress_partial_chunk(key: [u32; 8], flags: u32, bytes: [u8], counter: u64, end_flag: u32) -> [u32; 8] requires bytes.len <= CHUNK_LEN
+  lemma {:isolate_assertions} Partial(m: Mode, data: Bytes, t: nat) returns (o: Node)
+    requires |data| <= 1024
+    ensures o == LeafNode(m,Chunk(t,data))
+  {
+    @bind bytes.len |data|
+    @bind flags m.flags
+    @bind len len
+    @bind at at
+    var len := @{let len};
+    @match let c_lo counter.to_u32()
+    @match let c_hi (counter >> 32).to_u32()
+    @match let cv [std.simd.u32x4.load_slice(key, 0), std.simd.u32x4.load_slice(key, 4)]
+    var cv := m.key;
+    PrefixEmpty(m,t);
+    assert data[..0] == [];
+    if @{if} {
+      @match let res_v mix_partial_x4(cv, bytes, 0u64, len, c_lo, c_hi, flags | CHUNK_START | CHUNK_END | end_flag)
+      @match let res cv_x4_to_words(res_v)
+      @match if blake3_is_keyed(flags)
+      @match eval blake3_wipe_x4(mut cv)
+      @match eval blake3_wipe_x4(mut res_v)
+      @match end
+      @match return res
+      var b := PartialBlock(data,0,len);
+      assert data[0..len] == data && data[0..] == data;
+      assert LastStart(len,64) == 0 && Start(0) == 1;
+      o := N(cv,b,t,len,m.flags | 1 | 2);
+      return;
+    }
+    @match end
+    var at := @{let at};
+    var bf := @{let bf};
+    while @{while}
+      invariant 0 <= at < len && at % 64 == 0
+      invariant cv == Prefix(m,t,data[..at])
+      invariant bf == m.flags | Start(at/64)
+      decreases len-at
+    {
+      @match set cv mix_cv_x4( cv[0], cv[1], std.simd.u32x4.load(bytes, at), std.simd.u32x4.load(bytes, at + 16u64), std.simd.u32x4.load(bytes, at + 32u64), std.simd.u32x4.load(bytes, at + 48u64), c_lo, c_hi, 64u32, bf)
+      cv := Step(m,t,data,at,cv,bf);
+      bf := @{set bf};
+      at := @{set at};
+      assert Start(at/64) == 0;
+    }
+    @match end
+    var rem := @{let rem};
+    @match let res_v mix_partial_x4(cv, bytes, at, rem, c_lo, c_hi, flags | CHUNK_END | end_flag)
+    @match let res cv_x4_to_words(res_v)
+    @match if blake3_is_keyed(flags)
+    @match eval blake3_wipe_x4(mut cv)
+    @match eval blake3_wipe_x4(mut res_v)
+    @match end
+    @match eval res
+    assert at > 0 && at == LastStart(len,64);
+    var last := PartialBlock(data,at,rem);
+    assert data[at..at+rem] == data[at..];
+    assert Start(at/64) == 0;
+    o := N(cv,last,t,rem,m.flags | 2);
+  }
+  @done
+
+  @from compress_chunk(key: [u32; 8], bytes: [u8], at: u64, counter: u64, flags: u32) -> [u32; 8] requires at <= bytes.len && CHUNK_LEN <= bytes.len - at
+  lemma {:isolate_assertions} Full(m: Mode, bytes: Bytes, start: nat, t: nat) returns (cv: CV)
+    requires start+1024 <= |bytes|
+    ensures cv == ValueOf(m,Leaf(Chunk(t,bytes[start..start+1024])))
+  {
+    @bind flags m.flags
+    @bind b i
+    @match let win bytes[at..at + CHUNK_LEN]
+    var data := bytes[start..start+1024];
+    @match let cv [std.simd.u32x4.load_slice(key, 0), std.simd.u32x4.load_slice(key, 4)]
+    cv := m.key;
+    @match let c_lo counter.to_u32()
+    @match let c_hi (counter >> 32).to_u32()
+    PrefixEmpty(m,t);
+    assert data[..0] == [];
+    var i := @{let b};
+    while @{while}
+      invariant 0 <= i <= 16
+      invariant i < 16 ==> cv == Prefix(m,t,data[..64*i])
+      invariant i == 16 ==> cv == ValueOf(m,Leaf(Chunk(t,data)))
+    {
+      var p := @{let p};
+      var bf := @{let bf};
+      @match set cv mix_cv_x4( cv[0], cv[1], std.simd.u32x4.load(win, p), std.simd.u32x4.load(win, p + 16u64), std.simd.u32x4.load(win, p + 32u64), std.simd.u32x4.load(win, p + 48u64), c_lo, c_hi, 64u32, bf)
+      assert p+64 <= 1024;
+      if i < 15 {
+        assert bf == m.flags | Start(i);
+        cv := Step(m,t,data,p,cv,bf);
+      } else {
+        assert i == 15 && p == LastStart(1024,64);
+        assert data[p..p+64] == data[p..] && Pad(data[p..]) == data[p..];
+        var o := N(cv,data[p..p+64],t,64,bf);
+        assert o == LeafNode(m,Chunk(t,data));
+        cv := Chain(m.compress,o);
+      }
+      i := @{set b};
+    }
+    @match end
+    @match let res cv_x4_to_words(cv)
+    @match if blake3_is_keyed(flags)
+    @match eval blake3_wipe_x4(mut cv)
+    @match end
+    @match eval res
+  }
+  @done
+}

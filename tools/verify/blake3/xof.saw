@@ -1,0 +1,28 @@
+// Match the mutable slice descriptor as well as every byte of its target.
+// A zero-length output needs no valid pointer, even for a nonempty message.
+let finishIntoSpec n d count = do {
+  normalCall;
+  (h,hp) <- stateInput n d;
+  let size = eval_int count;
+  buf <- if eval_bool {{ count == 0 }} then llvm_fresh_pointer i8 else llvm_alloc (llvm_array size i8);
+  sp <- slice buf count;
+  llvm_execute_func [hp,sp];
+  llvm_points_to sp (llvm_struct_value [buf,llvm_term count]);
+  if eval_bool {{ count == 0 }} then return () else do {
+    result <- llvm_fresh_var "output bytes" (llvm_array size i8);
+    llvm_points_to buf (llvm_term result);
+    llvm_postcond {{ result == take (xof3 (rootNode h)) }};
+  };
+  tlsClean;
+  done;
+};
+let finishIntoAt n d count = do {
+  right <- rootAt n d;
+  expander <- llvm_verify mod "blood$std.hash.Blake3.finish_into$3eeb7777a6cd738b5cf06389818908e7" [right,core] false (finishIntoSpec n d count) links;
+  print {{ (n,d,count) }};
+};
+let outputs = {{ [0..131] : [132]Count }};
+let checkOutputs counts = do {
+  checks <- for (eval_list counts) xofAt;
+  print "Verified requested XOF lengths";
+};

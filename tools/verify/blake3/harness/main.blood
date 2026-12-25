@@ -1,11 +1,30 @@
 namespace blake3_proof
 
-// Keep the real private compression functions reachable in the LLVM export.
+// Reach the real std.hash functions, including optimized one-shot paths.
+// SAW supplies fresh symbolic arguments at each verified entry point.
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let msg: [u8; 1024] = [0; 1024]
+    let key: [u8; 32] = [0; 32]
     let h = std.hash.Blake3.new()
-    h.update([97u8, 98u8, 99u8])
+    h.update(msg)
     let digest = h.finish()
-    let out: [u8; 64] = [0u8; 64]
+    let out: [u8; 64] = [0; 64]
     h.finish_into(mut out)
-    std.sys.Stdio.write_out("${digest[0]} ${out[63]}\n")?
+    h.reset()
+    let chunk = std.hash.blake3_chunk_cv(msg, 0)
+    let sub = std.hash.blake3_subtree_cv(msg, 1)
+    h.push_subtree_cv(chunk, 0)
+    h.update(msg)
+    let parent = std.hash.blake3_parent_cv(chunk, sub)
+    let top = std.hash.blake3_parent_root(chunk, sub)
+    let plain = std.hash.blake3(msg)
+    let keyed = std.hash.blake3_keyed(key, msg)
+    let derived = std.hash.blake3_derive_key("proof", msg)
+    let mac = std.hash.Blake3.keyed(key)
+    let ctx = std.hash.Blake3.derive_key("proof")
+    let cached = std.hash.Blake3.derive_key_from_cv(std.hash.derive_key_cv_short("proof"))
+    let (tag, _) = std.hash.blake3_tag(chunk, 0, 0, 0, 0)
+    std.sys.Stdio.write_out("${digest[0]} ${out[63]} ${h.finish()[0]} ${parent[0]} ${top[0]}\n")?
+    std.sys.Stdio.write_out("${plain[0]} ${keyed[0]} ${derived[0]} $tag\n")?
+    std.sys.Stdio.write_out("${mac.finish()[0]} ${ctx.finish()[0]} ${cached.finish()[0]}\n")?
 }

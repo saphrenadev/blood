@@ -1,0 +1,24 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "cleanup.saw";
+include "slice.saw";
+include "output.saw";
+include "update.saw";
+include "carry.saw";
+include "cross.saw";
+// All nonfinal block positions and the final position at four carry depths.
+blocks <- for (eval_list {{ [0..14] : [15]Count }}) absorbAt;
+lspecs <- for (eval_list {{ [0,1,3,53] : [4]Count }}) lastAt;
+splitFirst <- crossing {{1 : Count}} {{0 : Count}} {{0 : Count}} {{64 : Count}};
+splitFull <- crossing {{64 : Count}} {{14 : Count}} {{3 : Count}} {{64 : Count}};
+splitLast <- crossing {{63 : Count}} {{15 : Count}} {{3 : Count}} {{9 : Count}};
+splitBoundary <- crossing {{64 : Count}} {{15 : Count}} {{0 : Count}} {{1 : Count}};
+// Selected direct updates at chunk boundaries and carry-chain extremes.
+activeChecks <- for (eval_list {{ [0,1,63,64,65,129,960,961,1023,1024] : [10]Count }}) activeAt;
+pushFirst <- pushAt {{0 : Count}} {{0 : Count}};
+pushThree <- pushAt {{10 : Count}} {{3 : Count}};
+pushAligned <- subtreeAt {{11 : Count}} {{3 : Count}} {{8 : Count}};
+pushMax <- subtreeAt {{53 : Count}} {{53 : Count}} {{0 : Count}};
+print "Verified streaming transitions";

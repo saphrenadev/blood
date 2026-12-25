@@ -1,0 +1,30 @@
+module Cross where
+import Blake3
+import Stream
+import Update
+import Carry
+
+// Absorbing the sixteenth block pushes a leaf and resets the chunk CV.
+// The caller retires the waiting bytes after returning from the flush.
+// d live entries, k merges. Set the k trailing ones, leave the carry
+// bit free, then fill the next d-k bits. Shifting this by 53-d reaches
+// the highest permitted subtree alignment for that depth.
+layout : Count -> Count -> Count -> Count
+layout d k shift = incoming ((1 << (d-k))-1) k shift
+
+lastBlock : State -> Bytes 64 -> Count -> State
+lastBlock (n,i,t,d,xs,k,v,f,b) bytes merges =
+  afterPush (n,0,t,d,xs,k,k,f,b) result merges 0
+  where
+    result = chaining v (decode`{16} bytes) t 64 (chunkFlags f i 15)
+
+cross : State -> Bytes 64 -> Count -> Count -> State
+cross h bytes count merges = fill next (bytes << need) (count-need)
+  where
+    (n,i,_,_,_,_,_,_,_) = h
+    need = 64-n
+    waiting = fill h bytes need
+    (_,_,_,_,_,_,_,_,block) = waiting
+    advanced = if i == 15 then lastBlock waiting block merges else absorbed waiting block
+    (_,j,t,d,xs,k,v,f,b) = advanced
+    next = (0,j,t,d,xs,k,v,f,b)

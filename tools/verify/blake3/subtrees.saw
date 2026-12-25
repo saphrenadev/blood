@@ -1,0 +1,5 @@
+include "four.saw";
+include "subtree-api.saw";
+checkSubtree {{1024 : Count}} {{0 : Count}} (\k f t b -> {{ fullCV k f t b }}) [oneChunk];
+checkSubtree {{2048 : Count}} {{1 : Count}} (\k f t b -> {{ nodeCV (top2 k f (batchCVs`{2} k f t b)) }}) [rowsCV,buildCV];
+checkSubtree {{4096 : Count}} {{2 : Count}} (\k f t b -> {{ nodeCV (four k f t b) }}) [interleaved4,tree4];

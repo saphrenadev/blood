@@ -1,0 +1,41 @@
+import "Stream.cry";
+let stateType = llvm_type "{i64, i64, i64, i64, [54 x [8 x i32]], [8 x i32], [8 x i32], i32, [64 x i8]}";
+let hasherSpec = do {
+  out <- llvm_alloc stateType;
+  (k,p) <- keyInput "key";
+  f <- llvm_fresh_var "mode" i32;
+  llvm_execute_func [out,p,llvm_term f];
+  llvm_points_to out (llvm_term {{ initial k f }});
+};
+makeState <- llvm_verify mod "blood$std.hash.hasher$41d1310bde94ed34212a69fdec8c693c" [] false hasherSpec z3;
+let newSpec = do {
+  out <- llvm_alloc stateType;
+  llvm_execute_func [out];
+  llvm_points_to out (llvm_term {{ initial iv 0 }});
+};
+let keyedInit = do {
+  out <- llvm_alloc stateType;
+  (k,p) <- byteInput "key" 32;
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ initial (decode`{8} k) 16 }});
+};
+let contextInit = do {
+  out <- llvm_alloc stateType;
+  (k,p) <- keyInput "context CV";
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ initial k 64 }});
+};
+plainInit <- llvm_verify mod "blood$std.hash.Blake3.new$77dd3f96f4d8811fcd67f0cc4b3b3637" [makeState] false newSpec z3;
+macInit <- llvm_verify mod "blood$std.hash.Blake3.keyed$5b2cc53a837d91496e0cbaf1f33435d2" [makeState,toWords] false keyedInit z3;
+deriveInit <- llvm_verify mod "blood$std.hash.Blake3.derive_key_from_cv$f3513e6a2d6833754da38183c5211fb7" [makeState] false contextInit z3;
+
+let mutateState project = do {
+  p <- llvm_alloc stateType;
+  h <- llvm_fresh_var "state" stateType;
+  llvm_points_to p (llvm_term h);
+  llvm_execute_func [p];
+  llvm_points_to p (llvm_term (project h));
+  done;
+};
+resetProof <- llvm_verify mod "blood$std.hash.Blake3.reset$20f1b8bb8266d5a0c84265b87becb27d" [] false (mutateState (\h -> {{ resetState h }})) z3;
+zeroProof <- llvm_verify mod "blood$std.hash.Blake3.volatile_zero$974e7b0f2d1a83d9fdab995d4d4ab9f1" [] false (mutateState (\h -> {{ zero : State }})) z3;

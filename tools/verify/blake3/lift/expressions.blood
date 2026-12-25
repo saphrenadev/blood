@@ -1,0 +1,154 @@
+/// Lower a deliberately small fragment of Blood expressions. The input to
+/// the emitter is a parsed expression ID. Neither source spelling nor comments
+/// are pasted into executable Dafny. Unsupported operators fail the build.
+namespace lift
+
+priv struct Name {
+    source: str,
+    target: str,
+}
+
+priv fn resolve(names: [Name], name: str) -> str fails { std.sys.IoError } {
+    for i in 0..names.len {
+        let entry = names[names.len-1-i]
+        if entry.source == name { return entry.target.clone() }
+    }
+    fail std.sys.io(.Invalid, "unbound control operand $name")
+}
+
+priv fn literal(raw: str) -> u64 fails { std.sys.IoError } {
+    let s = std.text.replace(raw, "_", "")
+    for suffix in ["u64", "u32", "u8"] {
+        if s.ends_with(suffix) {
+            s = s[0..s.len()-suffix.len()].clone()
+            break
+        }
+    }
+    let parsed: Option<u64> = try std.text.parse_u64(s)
+    match parsed {
+        .Some(n) => n,
+        .None => fail std.sys.io(.Invalid, "expected unsigned literal $raw"),
+    }
+}
+
+priv fn number(tree: blood.Surface, id: blood.SurfaceExprId, names: [Name]) -> u64 fails { std.sys.IoError } {
+    match tree.exprs[id.index()].kind {
+        .Lit { spelling: raw } => literal(raw)?,
+        .Path { name } => literal(resolve(names, name)?)?,
+        .Binary { op, lhs, rhs } => {
+            let l = number(tree, lhs, names)?
+            let r = number(tree, rhs, names)?
+            match op {
+                .Add if l <= 0xffffffffffffffffu64-r => l+r,
+                .Sub if r <= l => l-r,
+                .Mul if r == 0 || l <= 0xffffffffffffffffu64/r => l*r,
+                .Shl if r < 64 && l <= (0xffffffffffffffffu64 >> r) => l << r,
+                _ => fail std.sys.io(.Invalid, "unsupported constant operation"),
+            }
+        },
+        _ => fail std.sys.io(.Invalid, "expected constant expression"),
+    }
+}
+
+priv fn constants(tree: blood.Surface) -> Vec<Name> fails { std.sys.IoError } {
+    let entries: Vec<Name> = []
+    for item in tree.items {
+        if item.name == "IV" { break }
+        if item.kind is .Const { value: id, .. } {
+            let n = number(tree, id, entries)?
+            entries.push(Name { source: item.name.clone(), target: "$n" })
+        }
+    }
+    entries
+}
+
+priv fn lower(tree: blood.Surface, src: str, id: blood.SurfaceExprId, names: [Name]) -> str fails { std.sys.IoError } {
+    match tree.exprs[id.index()].kind {
+        .Lit { spelling: raw } => {
+            let n = literal(raw)?
+            "$n"
+        },
+        .Path { name } => resolve(names, name)?,
+        .Field { .. } => resolve(names, spelling(tree, src, id))?,
+        .Block { stmts, tail: .Some(t) } if stmts.len() == 0 => lower(tree, src, t, names)?,
+        .If { cond, then_branch, else_branch: .Some(other) } => {
+            let check = lower(tree, src, cond, names)?
+            let yes = lower(tree, src, then_branch, names)?
+            let no = lower(tree, src, other, names)?
+            "(if $check then $yes else $no)"
+        },
+        .DotCall { recv, member, args, .. } if member == "trailing_zeros" && args.len() == 0 => {
+            let x = lower(tree, src, recv, names)?
+            "Ctz($x)"
+        },
+        .Binary { op, lhs, rhs } => {
+            // The model distinguishes wasm from every other target.
+            // Reject comparisons that would require a finer partition.
+            if tree.exprs[lhs.index()].kind is .DotCall { .. } && spelling(tree, src, lhs) == "std.os.target_os()" {
+                if number(tree, rhs, names)? != 3 || !(op is .Eq || op is .Ne) {
+                    fail std.sys.io(.Invalid, "unexpected target partition")
+                }
+                return if op is .Eq { "wasm" } else { "(!wasm)" }
+            }
+            let l = lower(tree, src, lhs, names)?
+            let r = lower(tree, src, rhs, names)?
+            match op {
+                .Shl | .Shr => {
+                    let parsed: Option<u64> = try std.text.parse_u64(r)
+                    let scale = match parsed {
+                        .Some(n) if n < 64 => "${1u64 << n}",
+                        .Some(_) => fail std.sys.io(.Invalid, "invalid shift $r"),
+                        .None => "Pow($r)",
+                    }
+                    if op is .Shl { "($l * $scale)" } else { "($l / $scale)" }
+                },
+                .BitAnd => {
+                    let mask = number(tree, rhs, names)?
+                    if mask == 0xffffffffffffffffu64 || (mask & (mask+1)) != 0 {
+                        fail std.sys.io(.Invalid, "expected a low-bit mask")
+                    }
+                    "($l % ${mask+1})"
+                },
+                .Or | .And | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Add | .Sub | .Mul | .Div | .BitOr =>
+                    "($l ${blood.pratt_binop_spelling(op)} $r)",
+                _ => fail std.sys.io(.Invalid, "unsupported binary expression"),
+            }
+        },
+        _ => fail std.sys.io(.Invalid, "unsupported control operand ${spelling(tree, src, id)}"),
+    }
+}
+
+test "literal suffixes are stripped only on unsigned numbers" {
+    assert literal("1_024u64")? == 1024
+    assert (try literal("1u8u64")) is .Err(_)
+}
+
+// Decode the eight source literals into the memory order used by the
+// byte-oriented reference. Reject all other initializer expressions.
+priv fn iv_bytes(tree: blood.Surface) -> str fails { std.sys.IoError } {
+    for item in tree.items {
+        if item.name != "IV" { continue }
+        let .Const { value: id, .. } = item.kind else { break }
+        let .List { items } = tree.exprs[id.index()].kind else { break }
+        if items.len() != 8 { break }
+        let bytes: Vec<str> = []
+        for e in items {
+            let .Lit { spelling: raw } = tree.exprs[e.index()].kind else {
+                fail std.sys.io(.Invalid, "expected IV word")
+            }
+            let s = std.text.replace(raw, "_", "")
+            if !s.starts_with("0x") || s.len() != 10 { fail std.sys.io(.Invalid, "IV word $s") }
+            let at: u64 = 2
+            let parsed: Option<u64> = try std.bytes.parse_u64(s, 16u8, mut at)
+            let .Some(word) = parsed else { fail std.sys.io(.Invalid, "bad IV word") }
+            if at != s.len() { fail std.sys.io(.Invalid, "incomplete IV word") }
+            for j in 0..4 {
+                let b = (word >> (j*8)) & 255u64
+                bytes.push("$b")
+            }
+        }
+        let joined = std.text.join(bytes, ",")
+        return "[$joined]"
+    }
+    fail std.sys.io(.Invalid, "missing BLAKE3 IV")
+}

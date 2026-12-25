@@ -1,0 +1,34 @@
+include "cleanup.saw";
+include "multi.saw";
+let singleSpec n = do {
+  out <- llvm_alloc digestType;
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "flags" i32;
+  (b,p) <- exactInput n;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [out,kp,llvm_term f,p,llvm_term n,loc,site];
+  llvm_points_to out (llvm_term {{ digest (chunkNode k f 0 (b#zero) n) }});
+};
+let plainSpec n = do {
+  out <- llvm_alloc digestType;
+  (b,p) <- exactInput n;
+  llvm_execute_func [out,p,llvm_term n];
+  llvm_points_to out (llvm_term {{ digest (chunkNode iv 0 0 (b#zero) n) }});
+};
+let keyedSpec n = do {
+  normalCall;
+  out <- llvm_alloc digestType;
+  (k,kp) <- byteInput "key" 32;
+  (b,p) <- exactInput n;
+  llvm_execute_func [out,kp,p,llvm_term n];
+  llvm_points_to out (llvm_term {{ digest (chunkNode (decode`{8} k) 16 0 (b#zero) n) }});
+  tlsClean;
+};
+let chunkApiSpec n = do {
+  out <- llvm_alloc cvType;
+  (b,p) <- exactInput n;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "counter" i64;
+  llvm_execute_func [out,p,llvm_term n,llvm_term t,loc,site];
+  llvm_points_to out (llvm_term {{ nodeCV (chunkNode iv 0 t (b#zero) n) }});
+};

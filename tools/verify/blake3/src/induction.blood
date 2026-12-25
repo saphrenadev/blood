@@ -1,0 +1,72 @@
+namespace verify_blake3
+
+// Use the compiler in *this* checkout to read std/hash.blood. A small
+// workspace keeps the compiler parser out of the verification driver's
+// dependency graph and does not change the developer's compiler store.
+priv fn lower_control(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let front = "$dir/front"
+    std.sys.Fs.create_dir_mode(front, 448)?
+    std.sys.Fs.create_dir_mode("$front/pkg", 448)?
+    run(".", "cp", ["-R", "compiler", "$TOOL/lift", front.clone()])?
+    run(".", "cp", ["-R", "pkg/binfmt", "pkg/core", "pkg/diff", "pkg/verify", "$front/pkg"])?
+    let config = "Workspace { members: [\"compiler\", \"pkg/**\", \"lift\"] }\n"
+    std.sys.Fs.write_atomic("$front/workspace.blood", config)?
+    run(front, "env", ["-u", "BLOOD_STD_STORE", "BLOOD_DB=$front/.blood/store-main", "blood", "build", "--dev", "lift.main", "-o", "lower-control"])?
+    run(front, "./lower-control", [])?
+}
+
+// Audit the entire union of files, including helper modules. The report
+// must be empty even for assumptions that do not cause ordinary warnings.
+priv fn audit(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = ["300", "dafny", "audit", "--report-file", "audit.txt"]
+    for entry in std.sys.Fs.list("$dir/proof")? {
+        if entry.name.ends_with(".dfy") { args.push("proof/${entry.name}") }
+    }
+    let result = std.sys.Process.run_status(command(dir, "timeout", args))?
+    if !(result.status is std.sys.Exit.Code { code: 0 }) { success("Dafny audit", result)? }
+    if !result.stdout.contains("Dafny auditor completed with 0 findings") || read_text("$dir/audit.txt")? != "" {
+        fail std.sys.io(.Invalid, "Dafny audit produced findings or no verdict")
+    }
+    std.sys.Stdio.write_out("Dafny audit passed with 0 findings\n")?
+}
+
+priv fn validate_induction(verdict: str, report: str) fails { std.sys.IoError } {
+    if !verdict.contains(" verified, 0 errors") || verdict.contains("with 0 verified") ||
+       verdict.contains("time out") || verdict.contains("out of resource") {
+        fail std.sys.io(.Invalid, "missing or incomplete Dafny verdict")
+    }
+    if std.text.count(report, "Results for ") != std.text.count(report, "  Overall outcome: Correct\n") {
+        fail std.sys.io(.Invalid, "unverified definition in Dafny report")
+    }
+    for name in ["Trace.AppendCall", "Trace.Protocol", "Trace.AttachGroup", "Trace.Snapshot", "Trace.Run", "Trace.AllModes",
+                 "Api.Domains", "Api.Modes", "Api.Reset", "Api.ResetAndFinish", "Api.Equivalence", "Api.WordInterface",
+                 "Api.ChunkCV", "Api.Parents", "Api.SubtreeInterface", "Api.ImportAndFinish", "Wire.Encoding", "Wire.Walk", "Wire.Results",
+                 "Chunks.Full", "Chunks.Partial", "Chunks.PartialBlock", "OneShot.TwoChunks",
+                 "Api.Updates", "Api.ContextKey", "Api.PhysicalFinish", "Memory.Copy", "Memory.Pack", "Memory.RootPhysical",
+                 "Schedule.Begin", "Schedule.Remainder", "Schedule.Update", "Schedule.Wide4", "Schedule.Wide16", "Schedule.Tail",
+                 "Storage.PutChunk", "Storage.PutSubtree", "Groups.FinalizeCells", "Groups.FinalizeGroups",
+                 "Groups.ShortFlush", "Forest.FlushCorrect", "OneShot.Commit",
+                 "Subtree.Large", "Subtree.SubtreeCV", "OneShot.FullRuns", "OneShot.Dispatch",
+                 "Output.RootBytes", "State.Absorb", "State.Finalize"] {
+        if !report.contains("Results for $name (correctness)\n  Overall outcome: Correct\n") {
+            fail std.sys.io(.Invalid, "missing proof of $name")
+        }
+    }
+}
+
+priv fn induction(dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    run(dir, "dafny", ["--version"])?
+    audit(dir)?
+    let args: Vec<str> = ["3600", "dafny", "verify", "proof/Trace.dfy", "--verify-included-files",
+        "--manual-lemma-induction", "--cores", "2", "--verification-time-limit", "180",
+        "--resource-limit", "12000000", "--log-format", "text;LogFileName=proof.txt"]
+    let result = std.sys.Process.run_status(command(dir, "timeout", args))?
+    success("Dafny", result)?
+    validate_induction(result.stdout, read_text("$dir/proof.txt")?)?
+}
+
+test "partial or inconclusive Dafny reports fail" {
+    assert (try validate_induction("with 0 verified, 0 errors", "")) is .Err(_)
+    assert (try validate_induction("with 1 verified, 0 errors", "Results for Api.Modes (correctness)\n  Overall outcome: Correct\n")) is .Err(_)
+    assert (try validate_induction("with 17 verified, 0 errors, 1 time out", "")) is .Err(_)
+}

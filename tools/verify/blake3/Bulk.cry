@@ -1,0 +1,68 @@
+module Bulk where
+import Blake3
+import Stream
+import Carry
+import Update
+import Multi
+
+// The initial counter and depth are zero. Each branch starts at a chunk
+// boundary with arbitrary old buffer data and inactive stack slots.
+pushLeaves : {n} (fin n, n < 2^^64) => State -> [n]CV -> [n]Count -> State
+pushLeaves h values carries = states@`n
+  where
+    states : [n+1]State
+    states = [h] # [afterPush s v c 0 | s <- take`{n} states | v <- values | c <- carries]
+
+exact4 : State -> Bytes 4096 -> State
+exact4 h bytes = active prior ((split`{4} bytes)@3) 1024
+  where
+    cvs = batchCVs`{4} (h.5) (h.7) 0 bytes
+    prior = pushLeaves h (take`{3} cvs) [0,1,0]
+
+exact8 : State -> Bytes 8192 -> State
+exact8 h bytes = active prior ((split`{8} bytes)@7) 1024
+  where
+    cvs = batchCVs`{8} (h.5) (h.7) 0 bytes
+    prior = pushLeaves h (take`{7} cvs) [0,1,0,2,0,1,0]
+
+after2 : State -> Bytes 2049 -> State
+after2 h bytes = fill prior (drop`{2048} bytes # zero) 1
+  where
+    cvs = batchCVs`{2} (h.5) (h.7) 0 (take`{2048} bytes)
+    prior = pushLeaves h cvs [0,1]
+
+after4 : State -> Bytes 4097 -> State
+after4 h bytes = fill prior (drop`{4096} bytes # zero) 1
+  where
+    cvs = batchCVs`{4} (h.5) (h.7) 0 (take`{4096} bytes)
+    prior = pushLeaves h cvs [0,1,0,2]
+
+after8 : State -> Bytes 8193 -> State
+after8 h bytes = fill prior (drop`{8192} bytes # zero) 1
+  where
+    subtree = eightNode (h.5) (h.7) 0 (take`{8192} bytes)
+    prior = afterPush h (nodeCV subtree) 0 3
+
+after16 : State -> Bytes 16385 -> State
+after16 h bytes = fill prior (drop`{16384} bytes # zero) 1
+  where
+    subtree = sixteen (h.5) (h.7) 0 (take`{16384} bytes)
+    prior = afterPush h (nodeCV subtree) 0 4
+
+// The parent for a power-of-two prefix and a single final byte is
+// independent of the stack layout used to process the prefix.
+extraByte : CV -> W -> Count -> Node -> Bytes 1 -> Node
+extraByte k f t left tailByte =
+  parent k f (nodeCV left) (nodeCV (chunkNode k f t (tailByte # zero) 1))
+
+thirtyTwo : CV -> W -> Count -> Bytes 32768 -> Node
+thirtyTwo k f t bytes = parent k f (nodeCV left) (nodeCV right)
+  where
+    left = sixteen k f t (take`{16384} bytes)
+    right = sixteen k f (t+16) (drop`{16384} bytes)
+
+after32 : State -> Bytes 32769 -> State
+after32 h bytes = fill prior (drop`{32768} bytes # zero) 1
+  where
+    subtree = thirtyTwo (h.5) (h.7) 0 (take`{32768} bytes)
+    prior = afterPush h (nodeCV subtree) 0 5

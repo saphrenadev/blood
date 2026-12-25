@@ -1,0 +1,381 @@
+include "Schedule.dfy"
+
+module Subtree {
+  import opened Tree
+  import opened Forest
+  import opened Reference
+  import opened Storage
+  import opened State
+  import opened Rows
+  import opened Groups
+  import opened Batches
+  import opened Schedule
+
+  lemma Sizes()
+    ensures Pow(12) == 4096 && Pow(54) == MaxChunks && Pow(64) == Limit
+  {
+    Capacity();
+    PowAdd(10,2);
+    PowAdd(54,10);
+  }
+
+  // A caller can start near the unsigned limit. The final chunk index
+  // fits even when the *exclusive* end would equal 2^64.
+  lemma CounterRange(start: nat, h: nat)
+    requires h <= 54 && start < Limit && start % Pow(h) == 0
+    ensures start+Pow(h) <= Limit
+  {
+    Sizes();
+    PowAdd(64-h,h);
+    var unit := Pow(h);
+    var high := start/unit;
+    var max := Pow(64-h);
+    AlignedCount(start,unit);
+    assert high*unit < max*unit;
+    if high > max { Increasing(max,high,unit); }
+    assert high < max;
+    Increasing(high,max,unit);
+    assert (high+1)*unit == start+unit;
+  }
+
+  @from subtree_cv_x4_span(key: [u32; 8], flags: u32, bytes: [u8], at_in: u64, n_chunks: u64, counter: u64) -> [u32; 8] requires n_chunks >= 8 && n_chunks <= GSTACK4_CHUNKS && at_in <= bytes.len && n_chunks * CHUNK_LEN <= bytes.len - at_in
+  lemma SpanCount4(n: nat) returns (batches: nat)
+    requires n % 4 == 0 && 4 <= n <= 4096
+    ensures batches * 4 == n
+  {
+    @bind at_in 0
+    @bind n_chunks n
+    @bind batch batch
+    @bind batches batches
+    @bind at at
+    @match let kv splat_key_x4(key)
+    @match let gstack [[std.simd.u32x4.splat(0u32); 8]; 11]
+    @match let gdepth 0
+    var batch := @{let batch};
+    var at := @{let at};
+    batches := @{let batches};
+    @match loop
+    while !@{if}
+      invariant 0 <= batch <= batches && at == batch*1024*4
+      decreases batches-batch
+    {
+      @match break
+      @match end
+      @match eval compress_4chunks_x4_into(mut gstack[gdepth], kv, bytes, at, counter + (batch << 2), flags)
+      at := @{set at};
+      batch := @{set batch};
+      @match set gdepth gdepth + 1
+      assert @{for _ 0} == Zeros(batch);
+      @match set gdepth gdepth - 1
+      @match eval merge_gstack4_top(kv, mut gstack, gdepth - 1, flags)
+      @match end
+      @match continue
+      @match end
+    }
+    assert at == n*1024;
+    @match eval collapse4_to_cv(gstack[0], key, flags)
+  }
+  @done
+
+  @from subtree_cv_x16_span(key: [u32; 8], flags: u32, bytes: [u8], at_in: u64, n_chunks: u64, counter: u64) -> [u32; 8] requires n_chunks >= 32 && n_chunks <= GSTACK_CHUNKS && at_in <= bytes.len && n_chunks * CHUNK_LEN <= bytes.len - at_in
+  lemma SpanCount16(n: nat) returns (batches: nat)
+    requires n % 16 == 0 && 16 <= n <= 4096
+    ensures batches * 16 == n
+  {
+    @bind at_in 0
+    @bind n_chunks n
+    @bind batch batch
+    @bind batches batches
+    @bind at at
+    @match let gstack [[[0u32; 16]; 8]; 9]
+    @match let gdepth 0
+    var batch := @{let batch};
+    var at := @{let at};
+    batches := @{let batches};
+    @match loop
+    while !@{if}
+      invariant 0 <= batch <= batches && at == batch*1024*16
+      decreases batches-batch
+    {
+      @match break
+      @match end
+      @match eval compress_16chunks_into(mut gstack[gdepth], key, bytes, at, counter + (batch << 4), flags)
+      at := @{set at};
+      batch := @{set batch};
+      @match set gdepth gdepth + 1
+      assert @{for _ 0} == Zeros(batch);
+      @match set gdepth gdepth - 1
+      @match eval merge_gstack_top(key, mut gstack, gdepth - 1, flags)
+      @match end
+      @match continue
+      @match end
+    }
+    assert at == n*1024;
+    @match eval collapse16_to_cv(gstack[0], key, flags)
+  }
+  @done
+
+  lemma {:fuel Digits,0,0} Span(m: Mode, bytes: Bytes, start: nat, d: nat, h: nat)
+      returns (t: T)
+    requires d == 2 || d == 4
+    requires d <= h <= 12 && |bytes| == 1024*Pow(h)
+    ensures t == TreeOf(Complete(bytes,start))
+    ensures Deep(t,d) && Collapse(m,Row(m,t,d),d) == Eval(m,t)
+  {
+    var count := Pow(h-d);
+    PowOrder(12-d,h-d);
+    PowAdd(h-d,d);
+    Value(count,d);
+    assert Pow(h) == Units(count,d);
+    Capacity();
+    PowOrder(h,12);
+    Sizes();
+    var actual: nat;
+    if d == 2 {
+      actual := SpanCount4(Pow(h));
+    } else {
+      actual := SpanCount16(Pow(h));
+    }
+    assert actual == count;
+    var groups := Accumulate(m,start,bytes,d,12-d,actual);
+    One(groups,Pow(d),h-d);
+    t := groups[0];
+    assert Deep(t,d);
+    CollapseCorrect(m,t,d);
+    Unique(t,TreeOf(Complete(bytes,start)));
+  }
+
+  lemma Step(bytes: Bytes, start: nat, at: nat, end: nat)
+    requires at <= end <= |bytes| && at%1024 == 0 && end-at == 4194304
+    ensures Complete(bytes[..end],start) == Complete(bytes[..at],start)+Complete(bytes[at..end],start+at/1024)
+  {
+    Append(bytes[..at],bytes[at..end],start);
+    assert bytes[..at]+bytes[at..end] == bytes[..end];
+  }
+
+  lemma {:isolate_assertions} Large(m: Mode, bytes: Bytes, start: nat, d: nat, h: nat, span: nat) returns (t: T)
+    requires (d == 2 || d == 4) && span == 4194304
+    requires 12 < h < 54 && |bytes| == 1024*Pow(h)
+    requires start+Pow(h) <= Limit
+    ensures t == TreeOf(Complete(bytes,start))
+  {
+    Sizes();
+    var count := Pow(h-12);
+    PowAdd(h-12,12);
+    PowOrder(h-12,54);
+    assert |bytes| == count*4194304;
+    var s: Stack := [];
+    var len := |bytes|;
+    var done := %{initialDone};
+    var at := %{initialOffset};
+    assert Complete([],start) == [];
+    while !%{complete}
+      invariant 0 <= done <= count && at == done*4194304
+      invariant at % 1024 == 0 && at/1024 == 4096*done
+      invariant Digits(s,4096,done)
+      invariant Flatten(s) == Complete(bytes[..at],start)
+      invariant |s| <= 54
+      decreases |bytes|-at
+    {
+      var end := %{incrementOffset};
+      var counter := start+done*4096;
+      assert counter+4096 <= Limit;
+      Step(bytes,start,at,end);
+      var prior := s;
+      var incoming := Span(m,bytes[at..end],counter,d,12);
+      assert |Leaves(incoming)| == 4096;
+      assert Power(4096);
+      var next := %{incrementDone};
+      assert next == done+1;
+      Push(s,incoming,4096,done);
+      CarryLength(s,incoming,Zeros(done+1));
+      MergeCorrect(m,s,incoming,Zeros(done+1));
+      var merges := %{spanMerges};
+      assert merges == Zeros(done+1);
+      s := Carry(s,incoming,merges);
+      StackBound(s,4096,done+1,54);
+      assert Flatten(s) == Flatten(prior)+Leaves(incoming);
+      assert counter == start+at/1024;
+      assert Leaves(incoming) == Complete(bytes[at..end],counter);
+      assert Flatten(s) == Complete(bytes[..end],start);
+      done := next;
+      at := end;
+    }
+    assert at == |bytes| && done == count;
+    assert bytes[..at] == bytes;
+    One(s,4096,h-12);
+    t := s[0];
+    Unique(t,TreeOf(Complete(bytes,start)));
+  }
+
+  // Match each specialized entry before the generic per-span and outer
+  // stack loops. Span consumes an exact power and Large handles any bigger
+  // power of two with high, aligned chunk counters.
+  lemma Small(m: Mode, bytes: Bytes, start: nat, d: nat) returns (cv: CV)
+    requires |bytes| == 1024*Pow(d)
+    ensures cv == ValueOf(m,TreeOf(Complete(bytes,start)))
+  {
+    var t := TreeOf(Complete(bytes,start));
+    Load(m,t,d);
+    if d == 0 {
+      assert |Leaves(t)| == 1;
+      assert t.Leaf?;
+      cv := ValueOf(m,t);
+    } else {
+      CollapseCorrect(m,t,d);
+      cv := Chain(m.compress,Collapse(m,MapLeaves(m,Complete(bytes,start)),d));
+    }
+  }
+
+  @from subtree_cv(key: [u32; 8], flags: u32, bytes: [u8], counter: u64) -> [u32; 8] requires bytes.len >= CHUNK_LEN && (bytes.len & (CHUNK_LEN - 1)) == 0
+  lemma {:isolate_assertions} SubtreeCV(m: Mode, bytes: Bytes, start: nat, wasm: bool) returns (cv: CV)
+    requires 0 < |bytes| < Limit && |bytes| % 1024 == 0 && Power(|bytes|/1024)
+    requires start < Limit && start % (|bytes|/1024) == 0
+    ensures cv == ValueOf(m,TreeOf(Complete(bytes,start)))
+    ensures start+|bytes|/1024 <= Limit
+  {
+    @bind bytes.len |bytes|
+    @bind len len
+    @bind n_chunks chunks
+    @bind at at
+    @bind span_bytes span
+    @bind done done
+    Sizes();
+    Capacity();
+    var len := @{let len};
+    var chunks := @{let n_chunks};
+    var h: nat :| Pow(h) == chunks;
+    PowOrder(h,54);
+    PowOrder(h,12);
+    PowOrder(12,h);
+    assert (chunks <= 4096) <==> (h <= 12);
+    assert h < 54;
+    CounterRange(start,h);
+    if @{if} {
+      @match return compress_chunk(key, bytes, 0, counter, flags)
+      cv := Small(m,bytes,start,0);
+      return;
+    }
+    @match end
+    if @{if} {
+      @match return parent_cv( compress_chunk(key, bytes, 0, counter, flags), compress_chunk(key, bytes, CHUNK_LEN, counter + 1, flags), key, flags)
+      cv := Small(m,bytes,start,1);
+      return;
+    }
+    @match end
+    if @{if} {
+      @match return collapse4_to_cv(compress_4chunks_x4(key, bytes, 0, counter, flags), key, flags)
+      cv := Small(m,bytes,start,2);
+      return;
+    }
+    assert h >= 3;
+    @match end
+    if @{if} {
+      if @{if} {
+        @match return subtree_cv_x4_span(key, flags, bytes, 0, n_chunks, counter)
+        var t := Span(m,bytes,start,2,h);
+        cv := ValueOf(m,t);
+        return;
+      }
+      @match end
+      var span := @{let span_bytes};
+      @match let stack [[0u32; 8]; 54]
+      assert @{let depth} == 0;
+      @save initialDone let done
+      @save initialOffset let at
+      @match loop
+      @save complete if
+      @match break
+      @match end
+      @match let cv subtree_cv_x4_span(key, flags, bytes, at, GSTACK4_CHUNKS, counter + (done << GSTACK4_SHIFT))
+      @save incrementDone set done
+      @bind done next
+      @save spanMerges for _ 0
+      @bind done done
+      @match set depth depth - 1
+      @match set cv parent_cv(stack[depth], cv, key, flags)
+      @match end
+      @match set stack[depth] cv
+      @match set depth depth + 1
+      @save incrementOffset set at
+      @match continue
+      @match end
+      @match return stack[0]
+      var t := Large(m,bytes,start,2,h,span);
+      cv := ValueOf(m,t);
+      return;
+    }
+    @match end
+    if @{if} {
+      @match let g [[0u32; 8]; 8]
+      @match eval compress_8chunks_into(mut g, key, bytes, 0, counter, flags)
+      @match return collapse8_to_cv(g, key, flags)
+      cv := Small(m,bytes,start,3);
+      return;
+    }
+    @match end
+    if @{if} {
+      @match let g [[0u32; 16]; 8]
+      @match eval compress_16chunks_into(mut g, key, bytes, 0, counter, flags)
+      @match return collapse16_to_cv(g, key, flags)
+      cv := Small(m,bytes,start,4);
+      return;
+    }
+    assert h >= 5;
+    @match end
+    if @{if} {
+      @match return subtree_cv_x16_span(key, flags, bytes, 0, n_chunks, counter)
+      var t := Span(m,bytes,start,4,h);
+      cv := ValueOf(m,t);
+      return;
+    }
+    @match end
+    var span := @{let span_bytes};
+    @match let stack [[0u32; 8]; 54]
+    assert @{let depth} == 0;
+    @save initialDone let done
+    @save initialOffset let at
+    @match loop
+    @save complete if
+    @match break
+    @match end
+    @match let cv subtree_cv_x16_span(key, flags, bytes, at, GSTACK_CHUNKS, counter + (done << GSTACK_SHIFT))
+    @save incrementDone set done
+    @bind done next
+      @save spanMerges for _ 0
+      @bind done done
+    @match set depth depth - 1
+    @match set cv parent_cv(stack[depth], cv, key, flags)
+    @match end
+    @match set stack[depth] cv
+    @match set depth depth + 1
+    @save incrementOffset set at
+    @match continue
+    @match end
+    @match eval stack[0]
+    var t := Large(m,bytes,start,4,h,span);
+    cv := ValueOf(m,t);
+  }
+  @done
+
+  // External CVs must be computed for the correct key, mode, counter,
+  // and data. The caller is also responsible for the trailing byte.
+  lemma {:isolate_assertions} {:fuel Digits,0,0} Import(m: Mode, h: S, data: Bytes, bytes: Bytes, shift: nat, cv: CV)
+      returns (out: S)
+    requires Valid(m,h,data) && Aligned(h) && shift < 54
+    requires h.chunks % Pow(shift) == 0 && h.chunks < MaxChunks-Pow(shift)
+    requires |bytes| == 1024*Pow(shift)
+    requires cv == ValueOf(m,TreeOf(Complete(bytes,h.chunks)))
+    ensures Valid(m,out,data+bytes) && Aligned(out)
+    ensures out.chunks == h.chunks+Pow(shift)
+    ensures Zeros(h.chunks/Pow(shift)+1) <= |h.stack|
+    ensures Store(m,out.stack) == Merge(m,Store(m,h.stack),cv,Zeros(h.chunks/Pow(shift)+1))
+  {
+    var t := TreeOf(Complete(bytes,h.chunks));
+    var s := PushSubtree(m,h.stack,h.chunks,t,shift);
+    out := Extend(m,h,data,bytes,s);
+    assert out.chunks == h.chunks+Pow(shift);
+    AlignedCount(h.chunks,Pow(shift));
+    assert out.chunks/Pow(shift) == h.chunks/Pow(shift)+1;
+  }
+}

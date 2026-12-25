@@ -1,0 +1,18 @@
+// From the transposed SIMD layout all the way to the top parent.
+let collapse lanes alignment ty project = do {
+  out <- llvm_alloc ty;
+  (xs,p) <- readonly "batch" (llvm_array 8 (llvm_array lanes i32)) alignment;
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,p,kp,llvm_term f];
+  llvm_points_to out (llvm_term (project k f {{ transpose xs }}));
+};
+let batch4 ty project = collapse 4 16 ty (\k f xs -> project {{ top4 k f xs }});
+let batch8 ty project = collapse 8 4 ty (\k f xs -> project {{ top8 k f xs }});
+let batch16 ty project = collapse 16 4 ty (\k f xs -> project {{ top16 k f xs }});
+node4 <- llvm_verify mod "blood$std.hash.collapse4_to_output$022fe00c416368718a49673f45411842" [buildNode,buildCV] false (batch4 nodeType asNode) links;
+node8 <- llvm_verify mod "blood$std.hash.collapse8_to_output$c911b16c2d4f30718cc62d5212568483" [node4,mix4] false (batch8 nodeType asNode) links;
+node16 <- llvm_verify mod "blood$std.hash.collapse16_to_output$a2f3b725a0b805c77ecd1a21ec852ee9" [node8,mix8] false (batch16 nodeType asNode) links;
+tree4 <- llvm_verify mod "blood$std.hash.collapse4_to_cv$be8b97d80c21ede7fbe4fd1037b7ac46" [node4,chain] false (batch4 cvType asCV) links;
+tree8 <- llvm_verify mod "blood$std.hash.collapse8_to_cv$227fd0586ec1c136cf80954ff8ea0d7a" [node8,chain] false (batch8 cvType asCV) links;
+tree16 <- llvm_verify mod "blood$std.hash.collapse16_to_cv$b2893bb0da40487962fc19569d9665ea" [node16,chain] false (batch16 cvType asCV) links;

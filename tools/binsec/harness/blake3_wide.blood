@@ -1,0 +1,75 @@
+/// BINSEC/Rel targets for the multi-chunk BLAKE3 paths. The message length is
+/// public and comes from the target script. Keys and messages are secret.
+namespace binsec_harness
+
+priv fn b3w_key(key: [u8]) -> [u8; 32] {
+    let k: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut k, key)
+    k
+}
+
+priv fn b3w_bytewise(k: [u8; 32], msg: [u8]) -> [u8; 32] {
+    let h = std.hash.Blake3.keyed(k)
+    for i in 0u64..msg.len { h.update(msg[i..i + 1u64]) }
+    let out: [u8; 32] = [0u8; 32]
+    h.finish_into(mut out)
+    out
+}
+
+/// Every target length agrees with one-byte updates, which never enter a
+/// multi-chunk path.
+pub fn b3w_smoke() {
+    let k: [u8; 32] = [0x36u8; 32]
+    let m: [u8; 18433] = [0u8; 18433]
+    for i in 0u64..18433u64 { m[i] = (i % 251u64).to_u8() }
+    let sizes: [u64; 7] = [1025u64, 2049u64, 4096u64, 8192u64, 16384u64, 16385u64, 18433u64]
+    for i in 0u64..7u64 {
+        let msg = m[0..sizes[i]]
+        let want: [u8; 32] = b3w_bytewise(k, msg)
+        let o: [u8; 32] = [0u8; 32]
+        assert b3w_keyed(k, msg, mut o) == 1u64 && std.crypto.ct_eq_fixed(o, want)
+        if msg.len > 1025u64 { assert b3w_stream(k, msg, mut o) == 1u64 && std.crypto.ct_eq_fixed(o, want) }
+    }
+}
+
+@export("ct_blake3_wide_hash")
+pub fn ct_blake3_wide_hash(msg: [u8], mut out: [u8]) -> u64 {
+    if out.len != 32u64 { return 0u64 }
+    let d: [u8; 32] = std.hash.blake3(msg)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}
+
+@export("ct_blake3_wide_keyed")
+pub fn ct_blake3_wide_keyed(key: [u8], msg: [u8], mut out: [u8]) -> u64 { b3w_keyed(key, msg, mut out) }
+
+priv fn b3w_keyed(key: [u8], msg: [u8], mut out: [u8]) -> u64 {
+    if key.len != 32u64 || out.len != 32u64 { return 0u64 }
+    let k = b3w_key(key)
+    let d: [u8; 32] = std.hash.blake3_keyed(k, msg)
+    std.mem.volatile_zero(mut k)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}
+
+@export("ct_blake3_wide_stream")
+pub fn ct_blake3_wide_stream(key: [u8], msg: [u8], mut out: [u8]) -> u64 { b3w_stream(key, msg, mut out) }
+
+/// Leaves the hasher one chunk past an aligned boundary, so the second
+/// update cannot use an aligned subtree and reads SIMD lanes one by one.
+priv fn b3w_stream(key: [u8], msg: [u8], mut out: [u8]) -> u64 {
+    if key.len != 32u64 || out.len != 32u64 || msg.len <= 1025u64 { return 0u64 }
+    let k = b3w_key(key)
+    let h = std.hash.Blake3.keyed(k)
+    std.mem.volatile_zero(mut k)
+    h.update(msg[0..1025]); h.update(msg[1025..msg.len]); h.finish_into(mut out); h.volatile_zero()
+    1u64
+}
+
+@export("ct_blake3_wide_derive")
+pub fn ct_blake3_wide_derive(msg: [u8], mut out: [u8]) -> u64 {
+    if out.len != 32u64 { return 0u64 }
+    let d: [u8; 32] = std.hash.blake3_derive_key("binsec wide ctx", msg)
+    for i: u64 in 0..32 { out[i] = d[i] }
+    1u64
+}

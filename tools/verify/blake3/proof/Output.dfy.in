@@ -1,0 +1,142 @@
+include "Reference.dfy"
+
+module Output {
+  import opened Tree
+  import opened Reference
+
+  // The byte at output position i comes from block i/64. In particular
+  // this counter replaces the node's original chunk counter.
+  ghost function Xof(c: Compressor, o: Node, n: nat): Bytes {
+    seq(n, i requires 0 <= i < n => OutputBlock(c,o,i/64)[i%64])
+  }
+
+  lemma PrefixStable(c: Compressor, o: Node, n: nat, k: nat)
+    requires k <= n
+    ensures Xof(c,o,n)[..k] == Xof(c,o,k)
+  {
+    assert forall i | 0 <= i < k :: Xof(c,o,n)[..k][i] == Xof(c,o,k)[i];
+  }
+
+  lemma First32(c: Compressor, o: Node)
+    ensures Digest(c,o) == Xof(c,o,32)
+  {
+    assert forall i | 0 <= i < 32 :: Xof(c,o,32)[i] == OutputBlock(c,o,0)[..32][i];
+  }
+
+  ghost function Word(b: Block, j: nat): bv32
+    requires j < 16
+  {
+    (b[4*j] as bv32) | ((b[4*j+1] as bv32) << 8) |
+    ((b[4*j+2] as bv32) << 16) | ((b[4*j+3] as bv32) << 24)
+  }
+
+  ghost function Byte(w: bv32, k: nat): bv8
+    requires k < 4
+  {
+    ((w >> (8*k)) & 255) as bv8
+  }
+
+  lemma Little(b: Block, j: nat, k: nat)
+    requires j < 16 && k < 4
+    ensures Byte(Word(b,j),k) == b[4*j+k]
+  {
+    if k == 0 {} else if k == 1 {} else if k == 2 {} else { assert k == 3; }
+  }
+
+  ghost function Store(w: bv32): Bytes {
+    [Byte(w,0),Byte(w,1),Byte(w,2),Byte(w,3)]
+  }
+
+  lemma StoreLE(b: Block, j: nat)
+    requires j < 16
+    ensures Store(Word(b,j)) == b[4*j..4*j+4]
+  {
+    Little(b,j,0);
+    Little(b,j,1);
+    Little(b,j,2);
+    Little(b,j,3);
+    assert b[4*j..4*j+4] == [b[4*j],b[4*j+1],b[4*j+2],b[4*j+3]];
+  }
+
+  lemma Extend(c: Compressor, o: Node, t: nat, end: nat)
+    requires end <= 64
+    ensures Xof(c,o,t*64)+OutputBlock(c,o,t)[..end] == Xof(c,o,t*64+end)
+  {
+    var a := Xof(c,o,t*64);
+    var b := OutputBlock(c,o,t)[..end];
+    forall i | 0 <= i < t*64+end
+      ensures (a+b)[i] == Xof(c,o,t*64+end)[i]
+    {
+      if i < t*64 { assert (a+b)[i] == a[i]; }
+      else {
+        assert i/64 == t && i%64 == i-t*64;
+        assert (a+b)[i] == b[i-t*64];
+      }
+    }
+  }
+
+  @from root_bytes(o: Blake3Output, mut out: [u8])
+  // Translate the byte count, block base and word loop bounds from Blood.
+  // The append invariant establishes full coverage of the mutable slice.
+  lemma RootBytes(c: Compressor, o: Node, n: nat) returns (bytes: Bytes)
+    requires n < 0x8000000000000000
+    ensures bytes == Xof(c,o,n)
+  {
+    @bind out.len n
+    @bind t t
+    @bind base base
+    @bind end end
+    @bind full full
+    assert n+64 < 0x10000000000000000;
+    var limit := @{for t 0};
+    var t := 0;
+    bytes := [];
+    assert Xof(c,o,0) == [];
+    while t < limit
+      invariant 0 <= t <= limit
+      invariant bytes == Xof(c,o,if t == limit then n else t*64)
+    {
+      @match let words compress_core(o.cv, o.block, t, o.block_len, o.flags | ROOT)
+      var b := OutputBlock(c,o,t);
+      var base := @{let base};
+      assert base < n && t < 0x10000000000000000;
+      var end := @{let end};
+      var full := @{let full};
+      var added: Bytes := [];
+      var j := 0;
+      while j < @{for j 0}
+        invariant 0 <= j <= full
+        invariant added == b[..4*j]
+      {
+        @match eval std.bytes.store_u32_le_slice(mut out, base + (j << 2), words[j])
+        assert base+4*j+4 <= n;
+        StoreLE(b,j);
+        added := added + Store(Word(b,j));
+        assert b[..4*j]+b[4*j..4*j+4] == b[..4*j+4];
+        j := j+1;
+      }
+      var i := full*4;
+      @match end
+      while i < @{for i (full << 2)}
+        invariant 0 <= i <= end
+        invariant added == b[..i]
+      {
+        @match set out[base + i] ((words[i >> 2] >> (8 * (i & 3)).to_u32()) & 255).to_u8()
+        assert base+i < n;
+        Little(b,i/4,i%4);
+        added := added + [Byte(Word(b,i/4),i%4)];
+        assert b[..i]+[b[i]] == b[..i+1];
+        i := i+1;
+      }
+      @match end
+      @match if blake3_is_keyed(o.flags)
+      @match eval blake3_wipe_words16(mut words)
+      @match end
+      Extend(c,o,t,end);
+      bytes := bytes + added;
+      t := t+1;
+    }
+    @match end
+  }
+  @done
+}

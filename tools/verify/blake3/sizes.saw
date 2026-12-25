@@ -1,0 +1,42 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "chunks.saw";
+include "partial.saw";
+include "oneshot.saw";
+include "state.saw";
+include "update.saw";
+
+include "slice.saw";
+include "output.saw";
+import "Derive.cry";
+include "context.saw";
+include "kdf.saw";
+
+// At each size n, check messages of size n and 1024+n in all three modes.
+// The context length is n. All message, key and context bytes are independent.
+// contextAt proves the aligned update itself for all n > 64.
+let verifySize n = do {
+  partial <- partialAt n;
+  single <- llvm_verify mod "blood$std.hash.hash_single_chunk$bb452b339e405f30fc542b653d054979" [partial,toBytes] false (singleSpec n) links;
+  plain <- llvm_verify mod "blood$std.hash.blake3$e4e073a341b10b83087abcf07464358a" [single] false (plainSpec n) links;
+  keyed <- llvm_verify mod "blood$std.hash.blake3_keyed$15aad4c7e214ce5f3f203521b3bf8240" [single,toWords] false (keyedSpec n) links;
+  api <- llvm_verify mod "blood$std.hash.blake3_chunk_cv$caeb2521a634bb0adac2c1a1d02677ac" [partial,oneChunk] false (chunkApiSpec n) links;
+  if eval_bool {{ n <= 64 }} then do {
+    u <- activeAt n;
+    return ();
+  } else return ();
+  context <- contextAt n;
+  initialFromContext n context;
+  useMaterial n n context single;
+  if eval_bool {{ n > 0 }} then do {
+    mac <- proveMulti {{ n+1024 }} (\k f b -> {{ two k f b }}) [headChunk,partial,buildCV,cv,toBytes];
+    useMaterial n {{n+1024}} context mac;
+  } else return ();
+};
+
+let sizes = {{ [0..1024] : [1025]Count }};
+let checkSizes ns = do {
+  results <- for (eval_list ns) verifySize;
+  print "Verified requested one- and two-chunk sizes";
+};

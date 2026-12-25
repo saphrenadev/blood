@@ -1,0 +1,83 @@
+include "base.saw";
+import "Groups.cry";
+import "Carry.cry";
+include "compression.saw";
+include "adapters.saw";
+include "slice.saw";
+include "simd.saw";
+include "tree.saw";
+include "state.saw";
+include "update.saw";
+
+let groupInput wideStack =
+  if wideStack then readonly "groups" (llvm_array 9 (llvm_array 8 (llvm_array 16 i32))) 4
+  else readonly "groups" (llvm_array 11 (llvm_array 8 (llvm_array 4 i32))) 16;
+let nodes wideStack k f xs =
+  if wideStack then {{ cells16 k f xs }} else {{ cells4 k f xs }};
+
+let finishGroups wideStack d = do {
+  out <- llvm_alloc nodeType;
+  (xs,p) <- groupInput wideStack;
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "flags" i32;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [out,p,llvm_term d,kp,llvm_term f,loc,site];
+  let cells = nodes wideStack k f xs;
+  llvm_points_to out (llvm_term {{ finalGroup k f cells d }});
+};
+let finishAt wideStack d =
+  if wideStack then llvm_verify mod "blood$std.hash.finalize_gstack$af5a0e32fa89ffbaa8b560d3cce303f9" [tree16,node16,chain,buildNode] false (finishGroups true d) links
+  else llvm_verify mod "blood$std.hash.finalize_gstack4$f9302be89ee6da42bb135d954f9b7e9b" [tree4,node4,chain,buildNode] false (finishGroups false d) links;
+
+// Full batches are a single subtree push. With a non-full batch,
+// exercise every reachable depth at both ends of the aligned stack.
+let flushGroups wideStack d base complete = do {
+  let shift = {{ 12 : Count }};
+  let stride = if wideStack then {{ 16 : Count }} else {{ 4 : Count }};
+  let limit = {{ 4096 / stride }};
+  let count = if complete then limit else {{ (1 << d)-1 : Count }};
+  let t = {{ ((1 << base)-1) << shift : Count }};
+  (h,hp) <- mutableState {{0 : Count}} {{0 : Count}} t base false;
+  (xs,p) <- groupInput wideStack;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [hp,p,llvm_term d,llvm_term count,llvm_term limit,llvm_term shift,loc,site];
+  let cells = nodes wideStack {{ h.5 }} {{ h.7 }} xs;
+  let result = if complete then {{ afterPush h (nodeCV (cells@0)) base shift }}
+    else {{ flushGroup h cells d (count*stride) }};
+  llvm_points_to hp (llvm_term result);
+  done;
+};
+let flushAt wideStack d base complete =
+  if wideStack then llvm_verify mod "blood$std.hash.flush_gstack$07cb706cd7a991b1177887adbb68ab0d" [tree16,buildCV] false (flushGroups true d base complete) links
+  else llvm_verify mod "blood$std.hash.flush_gstack4$13b0d9ec128983401851b83dadc9aa52" [tree4,buildCV] false (flushGroups false d base complete) links;
+let partialGroups wideStack d = do {
+  first <- flushAt wideStack d {{0 : Count}} false;
+  last <- flushAt wideStack d {{42 : Count}} false;
+  return ();
+};
+let fullGroups wideStack = do {
+  first <- flushAt wideStack {{1 : Count}} {{0 : Count}} true;
+  last <- flushAt wideStack {{1 : Count}} {{41 : Count}} true;
+  return ();
+};
+finished16 <- for (eval_list {{ [1..9] : [9]Count }}) (finishAt true);
+finished4 <- for (eval_list {{ [1..11] : [11]Count }}) (finishAt false);
+short16 <- for (eval_list {{ [0..8] : [9]Count }}) (partialGroups true);
+short4 <- for (eval_list {{ [0..10] : [11]Count }}) (partialGroups false);
+fullGroups true;
+fullGroups false;
+// For an unaligned input the streaming loop reads each matrix column
+// separately. Verify all legal column choices against transposition.
+let extractSetup width = do {
+  out <- llvm_alloc cvType;
+  (xs,p) <- readonly "group" (llvm_array 8 (llvm_array width i32)) 4;
+  (loc,site) <- blameArgs;
+  i <- llvm_fresh_var "lane" i64;
+  let n = int_to_term width;
+  llvm_precond {{ i < (fromInteger n : Count) }};
+  llvm_execute_func [out,p,llvm_term i,loc,site];
+  llvm_points_to out (llvm_term {{ (transpose xs)@i }});
+};
+select8 <- llvm_verify mod "blood$std.hash.extract_cv8_lane$34a059300b84b51fa17fc59f9450741c" [] true (extractSetup 8) z3;
+select16 <- llvm_verify mod "blood$std.hash.extract_cv16_lane$26771064d6742276e6e59c6760fd4198" [] true (extractSetup 16) z3;
+print "Verified transposed stack flush, finalization and lane selection";

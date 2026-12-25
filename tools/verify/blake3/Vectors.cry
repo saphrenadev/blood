@@ -1,0 +1,26 @@
+module Vectors where
+import Blake3
+import Multi
+import Stream
+import Derive
+
+// From BLAKE3's test_vectors.json. Check the independent scalar spec
+// across a chunk boundary, all three domains and three output counters.
+testBytes : {n} (fin n, n <= 2^^32) => Bytes n
+testBytes = [drop`{24} (i % 251) | i <- take`{n} ([0...] : [inf]W)]
+
+vector1025 : CV -> W -> [1048]
+vector1025 k f = join (take`{131} (xof3 (two k f (testBytes`{1025}))))
+
+property allDomains =
+  (vector1025 iv 0 == 0xd00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444f4c4a22b4b399155358a994e52bf255de60035742ec71bd08ac275a1b51cc6bfe332b0ef84b409108cda080e6269ed4b3e2c3f7d722aa4cdc98d16deb554e5627be8f955c98e1d5f9565a9194cad0c4285f93700062d9595adb992ae68ff12800ab67a) /\
+  (vector1025 key 16 == 0x357dc55de0c7e382c900fd6e320acc04146be01db6a8ce7210b7189bd664ea69362396b77fdc0d2634a552970843722066c3c15902ae5097e00ff53f1e116f1cd5352720113a837ab2452cafbde4d54085d9cf5d21ca613071551b25d52e69d6c81123872b6f19cd3bc1333edf0c52b94de23ba772cf82636cff4542540a7738d5b930) /\
+  (vector1025 contextKey 64 == 0xeffaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb5d31013a167509e9066273ab6e2123bc835b408b067d88f96addb550d96b6852dad38e320b9d940f86db74d398c770f462118b35d2724efa13da97194491d96dd37c3c09cbef665953f2ee85ec83d88b88d11547a6f911c8217cca46defa2751e7f3ad)
+  where
+    key = decode`{8} "whats the Elvish word for friend"
+    contextKey = shortKey ("BLAKE3 2019-12-27 16:29:52 test vectors context" # zero) 47
+
+property completeGroups =
+  (join (digest (four iv 0 0 testBytes)) == 0x015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969) /\
+  (join (digest (eightNode iv 0 0 testBytes)) == 0xaae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63) /\
+  (join (digest (sixteen iv 0 0 testBytes)) == 0xf875d6646de28985646f34ee13be9a576fd515f76b5b0a26bb324735041ddde4)

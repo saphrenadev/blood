@@ -1,0 +1,23 @@
+// Check consecutive chunks with unconstrained input bytes, base counter
+// (including carry across 2^32), key and mode against scalar compression.
+let batchSpec nBytes ty project onReturn = do {
+  out <- llvm_alloc ty;
+  (k,kp) <- keyInput "key";
+  (b,p) <- byteInput "batch" nBytes;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "base" i64;
+  f <- llvm_fresh_var "flags" i32;
+  let size = int_to_term nBytes;
+  llvm_execute_func [out,kp,p,llvm_term {{ fromInteger size : Count }},zero64,llvm_term t,llvm_term f,loc,site];
+  llvm_points_to out (llvm_term (project k f t b));
+  onReturn;
+};
+let fourSpec = batchSpec 4096 (llvm_array 4 (llvm_array 8 i32))
+  (\k f t b -> {{ batchCVs`{4} k f t b }}) (return ());
+let eightSpec = batchSpec 8192 (llvm_array 8 (llvm_array 8 i32))
+  (\k f t b -> {{ transpose (batchCVs`{8} k f t b) }}) done;
+let sixteenSpec = batchSpec 16384 (llvm_array 8 (llvm_array 16 i32))
+  (\k f t b -> {{ transpose (batchCVs`{16} k f t b) }}) done;
+fourChunks <- llvm_verify mod "blood$std.hash.compress_4chunks$a6773ca3a3419ca99f5d082be0af44af" [mix4] false fourSpec links;
+eightChunks <- llvm_verify mod "blood$std.hash.compress_8chunks_into$b96c5b8666032fea6500dfad29ec5a4c" [mix8] false eightSpec links;
+sixteenChunks <- llvm_verify mod "blood$std.hash.compress_16chunks_into$2c65bb3dc58a469af7fa8584f4e462b7" [mix8] false sixteenSpec links;

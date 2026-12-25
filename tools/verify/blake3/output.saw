@@ -1,0 +1,52 @@
+let stateInput n d = do {
+  i <- llvm_fresh_var "blocks" i64;
+  t <- llvm_fresh_var "chunks" i64;
+  xs <- llvm_fresh_var "stack" (llvm_array 54 cvType);
+  k <- llvm_fresh_var "key" cvType;
+  v <- llvm_fresh_var "chaining" cvType;
+  f <- llvm_fresh_var "mode" i32;
+  b <- llvm_fresh_var "buffer" (llvm_array 64 i8);
+  hp <- llvm_alloc_readonly stateType;
+  let sizedH = {{ (n,i,t,d,xs,k,v,f,b) }};
+  llvm_points_to hp (llvm_struct_value [llvm_term n,llvm_term i,llvm_term t,llvm_term d,
+    llvm_term xs,llvm_term k,llvm_term v,llvm_term f,llvm_term b]);
+  return (sizedH,hp);
+};
+let rootSpec n d = do {
+  (sizedH,hp) <- stateInput n d;
+  out <- llvm_alloc nodeType;
+  llvm_execute_func [hp,out];
+  llvm_points_to out (llvm_term {{ rootNode sizedH }});
+  done;
+};
+let rootAt n d = llvm_verify mod "blood$std.hash.root_into$79c6d397ba23f876cec780f4363e3687" [chain] false (rootSpec n d) links;
+let xofSpec n = do {
+  (node,p) <- readonly "root" nodeType 8;
+  let size = eval_int n;
+  buf <- if eval_bool {{ n == 0 }} then llvm_fresh_pointer i8 else llvm_alloc (llvm_array size i8);
+  sp <- slice buf n;
+  llvm_execute_func [p,sp];
+  llvm_points_to sp (llvm_struct_value [buf,llvm_term n]);
+  if eval_bool {{ n == 0 }} then return () else do {
+    result <- llvm_fresh_var "output bytes" (llvm_array size i8);
+    llvm_points_to buf (llvm_term result);
+    llvm_postcond {{ result == take (xof3 node) }};
+  };
+  done;
+};
+let xofAt n = llvm_verify mod "blood$std.hash.root_bytes$e848a437a26c01fc49ee1062ef40a361" [core] false (xofSpec n) links;
+
+let finishSpec n d = do {
+  normalCall;
+  (h,hp) <- stateInput n d;
+  out <- llvm_alloc digestType;
+  llvm_execute_func [out,hp];
+  llvm_points_to out (llvm_term {{ digest (rootNode h) }});
+  tlsClean;
+};
+let finishAt n d right = llvm_verify mod "blood$std.hash.Blake3.finish$1be0ac249c8927b88fb9a49a64411ec2" [right,cv,toBytes] false (finishSpec n d) links;
+let checkRoot n d = do {
+  right <- rootAt n d;
+  result <- finishAt n d right;
+  print {{ (n,d) }};
+};

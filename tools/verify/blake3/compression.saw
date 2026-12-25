@@ -1,0 +1,51 @@
+// Prove each lane implements the scalar G before using G as an
+// uninterpreted function when checking the round wiring.
+let lane n = input n 4 16;
+let quarter = do {
+  (a,ap) <- lane "a";
+  (b,bp) <- lane "b";
+  (c,cp) <- lane "c";
+  (d,dp) <- lane "d";
+  (x,xp) <- row "x";
+  (y,yp) <- row "y";
+  llvm_execute_func [ap,bp,cp,dp,xp,yp];
+  let rows = {{ transpose [g aa bb cc dd xx yy | aa <- a | bb <- b | cc <- c | dd <- d | xx <- x | yy <- y] }};
+  llvm_points_to ap (llvm_term {{ rows@0 }});
+  llvm_points_to bp (llvm_term {{ rows@1 }});
+  llvm_points_to cp (llvm_term {{ rows@2 }});
+  llvm_points_to dp (llvm_term {{ rows@3 }});
+  llvm_return (llvm_term {{ 0 : [8] }});
+};
+
+let compression size project = do {
+  out <- llvm_alloc (llvm_array size (llvm_int 32));
+  (v,vp) <- keyInput "cv";
+  (m,mp) <- blockInput "block";
+  t <- llvm_fresh_var "counter" (llvm_int 64);
+  l <- llvm_fresh_var "length" (llvm_int 32);
+  f <- llvm_fresh_var "flags" (llvm_int 32);
+  llvm_execute_func [out,vp,mp,llvm_term t,llvm_term l,llvm_term f];
+  llvm_points_to out (llvm_term (project {{ compress v m t l f }}));
+};
+
+g4 <- llvm_verify mod "blood$std.hash.g4_mix$631731f7e07ccaf3973a43019f977c2f" [] false quarter (w4_unint_bitwuzla []);
+
+cv <- llvm_verify mod "blood$std.hash.compress_cv$044c737de39cc1f6b58f14d8e3705260" [g4] false (compression 8 (\r -> {{ take`{8} r }})) wiring;
+core <- llvm_verify mod "blood$std.hash.compress_core$6ddc9428bc0c2082cd611fb0728d8c3a" [g4] false (compression 16 (\r -> r)) wiring;
+
+let cvRows = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 i32);
+  (a,ap) <- row "cv0";
+  (b,bp) <- row "cv1";
+  (m0,p0) <- row "m0";
+  (m1,p1) <- row "m1";
+  (m2,p2) <- row "m2";
+  (m3,p3) <- row "m3";
+  lo <- llvm_fresh_var "low" i32;
+  hi <- llvm_fresh_var "high" i32;
+  l <- llvm_fresh_var "len" i32;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,ap,bp,p0,p1,p2,p3,llvm_term lo,llvm_term hi,llvm_term l,llvm_term f];
+  llvm_points_to out (llvm_term {{ take`{8} (compress (a#b) (m0#m1#m2#m3) (hi#lo) l f) }});
+};
+rowsCV <- llvm_verify mod "blood$std.hash.mix_cv_x4$2caf8fb24d52e9f597a679d099426ee6" [g4] false cvRows wiring;

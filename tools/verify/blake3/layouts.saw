@@ -1,0 +1,26 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "update.saw";
+include "carry.saw";
+include "cross.saw";
+
+// Exercise all 1485 possible (pre-push depth, number of merges) pairs.
+// The concrete counter selects a layout. CVs, previous stack contents,
+// bytes, key and mode are symbolic. The source induction covers the other
+// counters at each layout, including every legal subtree shift.
+let atLayout d k = do {
+  let s = {{ 53-d }};
+  let t = {{ layout d k 0 }};
+  let shifted = {{ layout d k s }};
+  step <- llvm_verify mod "blood$std.hash.push_cv$48a31946fc5f1661cd7b329578088c92" [buildCV] false (carryFrom t d k {{0 : Count}} false) links;
+  subtree <- llvm_verify mod "blood$std.hash.Blake3.push_subtree_cv$0f702d3965f05d2eb28e6679811d1018" [buildCV] false (carryFrom shifted d k s true) links;
+  final <- llvm_verify mod "blood$std.hash.absorb_block_at$87b99574c302b8afaf3b547b8b646bca" [rowsCV,buildCV] false (finalSetup d k t) links;
+  print {{ (d,k) }};
+};
+let checkLayouts d = do {
+  results <- for (eval_list {{ [0..53] : [54]Count }}) (\k ->
+    if eval_bool {{ k <= d }} then atLayout d k else return ());
+  print d;
+};

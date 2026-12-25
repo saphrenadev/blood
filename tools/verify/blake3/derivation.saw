@@ -1,0 +1,8 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "tag.saw";
+include "context.saw";
+contexts <- for (eval_list {{ [0..64] : [65]Count }}) checkContext;
+print "Verified all short context lengths";

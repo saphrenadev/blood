@@ -1,0 +1,16 @@
+module Prefix where
+import Blake3
+
+// Exact 4- and 8-chunk tails consume 15 blocks in SIMD lanes. The last
+// lane then stays in the hasher so it can carry the eventual ROOT flag.
+beforeLast : {n} (fin n, n <= 2^^64) => CV -> W -> Count -> Bytes (1024*n) -> [8][n]W
+beforeLast k f t bytes =
+  transpose [(fullStates k f (t+i) b)@15 | b <- split`{n} bytes | i <- [0...]]
+
+// The four-lane entry point accepts a vector of keys. Use independent
+// keys in the contract so a caller can supply the transposed matrix
+// directly. Streaming callers supply the same key in all four lanes.
+fourStates : [8][4]W -> W -> Count -> Bytes 4096 -> Count -> [8][4]W
+fourStates keys f t bytes blocks =
+  transpose [(fullStates key f (t+i) b)@blocks
+            | key <- transpose keys | b <- split`{4} bytes | i <- [0...]]

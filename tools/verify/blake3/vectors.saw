@@ -1,0 +1,5 @@
+include "base.saw";
+import "Vectors.cry";
+prove_print z3 {{ allDomains }};
+prove_print z3 {{ completeGroups }};
+print "Checked the scalar specification against published vectors";

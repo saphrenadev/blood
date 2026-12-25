@@ -1,0 +1,15 @@
+module Derive where
+import Blake3
+
+// A one-block context is a complete message hashed in CONTEXT mode.
+shortKey : Bytes 64 -> Count -> CV
+shortKey b n = decode`{8} (digest (chunkNode iv 32 0 (b # zero) n))
+
+word64 : Count -> [2]W
+word64 n = reverse (split n)
+
+tag : CV -> Count -> Count -> Count -> Count -> (Count,Count)
+tag k a b c d = (w@1 # w@0, w@3 # w@2)
+  where
+    m = join [word64 x | x <- [a,b,c,d]]
+    w = decode`{8} (digest (chunkNode k 64 0 (encode m # zero) 32))

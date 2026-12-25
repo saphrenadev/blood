@@ -1,0 +1,582 @@
+include "Schedule.dfy"
+include "Chunks.dfy"
+
+// One-shot paths sometimes finalize a *complete* subtree. Streaming instead
+// holds one last block back. Both must retain the same uncompressed root.
+module OneShot {
+  import opened Tree
+  import opened Forest
+  import opened Reference
+  import opened Storage
+  import opened State
+  import opened Rows
+  import opened Groups
+  import opened Batches
+  import opened Cursor
+  import opened Schedule
+  import Chunks
+
+  lemma SingleChunk(m: Mode, data: Bytes)
+    requires |data| <= 1024
+    ensures LeafNode(m,Chunk(0,data)) == Root(m,data)
+  {
+    assert LastStart(|data|,1024) == 0;
+    assert Complete([],0) == [];
+    assert data[0..] == data;
+    assert Parts(data) == [Chunk(0,data)];
+    Unique(Leaf(Chunk(0,data)),TreeOf(Parts(data)));
+  }
+
+  lemma TwoChunks(m: Mode, data: Bytes) returns (o: Node)
+    requires 1024 < |data| <= 2048
+    ensures o == Root(m,data)
+    ensures o == Parent(m,ValueOf(m,Leaf(Chunk(0,data[..1024]))),
+                          ValueOf(m,Leaf(Chunk(1,data[1024..]))))
+  {
+    var a := Leaf(Chunk(0,data[..1024]));
+    var b := Leaf(Chunk(1,data[1024..]));
+    var left := Chunks.Full(m,data,0,0);
+    var right := Chunks.Partial(m,data[1024..],1);
+    assert data[0..1024] == data[..1024];
+    assert left == ValueOf(m,a);
+    assert right == Eval(m,b);
+    assert Chain(m.compress,right) == ValueOf(m,b);
+    o := Parent(m,left,Chain(m.compress,right));
+    assert o == Eval(m,Join(a,b));
+    assert LastStart(|data|,1024) == 1024;
+    Single(data[..1024],0);
+    assert Parts(data) == Leaves(Join(a,b));
+    assert Pow(0) == 1;
+    assert Power(1);
+    Unique(Join(a,b),TreeOf(Parts(data)));
+  }
+
+  lemma Direct(m: Mode, data: Bytes, d: nat) returns (o: Node)
+    requires d > 0 && |data| == 1024*Pow(d)
+    ensures o == Root(m,data)
+    ensures o == Collapse(m,MapLeaves(m,Complete(data,0)),d)
+  {
+    Exact(data);
+    var t := TreeOf(Complete(data,0));
+    Load(m,t,d);
+    CollapseCorrect(m,t,d);
+    o := Collapse(m,MapLeaves(m,Complete(data,0)),d);
+  }
+
+  // When no partial block remains, the last full group is the initial
+  // right child. Fold the older, larger subtrees on top of it.
+  lemma {:fuel Digits,0,0} {:fuel RightEdge,0,0} FoldComplete(
+      m: Mode, h: S, data: Bytes, cursor: nat, shift: nat, right: T)
+      returns (o: Node)
+    requires At(m,h,data,cursor) && Aligned(h) && cursor < |data| && |data|%1024 == 0
+    requires h.chunks % Pow(shift) == 0
+    requires Canonical(right) && |Leaves(right)| <= Pow(shift)
+    requires Leaves(right) == Complete(data[cursor..],h.chunks)
+    ensures o == Root(m,data)
+    ensures o == RightEdge(m,Store(m,h.stack),Eval(m,right))
+  {
+    var u := Pow(shift);
+    var high := h.chunks/u;
+    AlignedCount(h.chunks,u);
+    AtScale(h.stack,1,high,shift);
+    assert Power(u);
+    Finish(h.stack,u,high,right);
+    var t := Fold(h.stack,right);
+    Append(data[..cursor],data[cursor..],0);
+    Exact(data);
+    assert data[..cursor][..cursor] == data[..cursor];
+    assert data[..cursor]+data[cursor..] == data;
+    assert Leaves(t) == Parts(data);
+    Unique(t,TreeOf(Parts(data)));
+    RightEdgeCorrect(m,h.stack,right);
+    o := RightEdge(m,Store(m,h.stack),Eval(m,right));
+  }
+
+  lemma FinalLanes(m: Mode, h: S, data: Bytes, at: nat, d: nat) returns (o: Node)
+    requires At(m,h,data,at) && Aligned(h) && h.chunks % 16 == 0
+    requires d == 2 || d == 3
+    requires |data|-at == 1024*Pow(d)
+    ensures o == Root(m,data)
+  {
+    Capacity();
+    var t := TreeOf(Complete(data[at..],h.chunks));
+    Load(m,t,d);
+    CollapseCorrect(m,t,d);
+    o := FoldComplete(m,h,data,at,4,t);
+  }
+
+  lemma FromStream(m: Mode, h: S, data: Bytes, at: nat, wasm: bool) returns (o: Node)
+    requires At(m,h,data,at) && (at < |data| || Ready(m,h,data[..at]))
+    ensures o == Root(m,data)
+  {
+    var out := Update(m,h,data[..at],data[at..],wasm);
+    assert data[..at]+data[at..] == data;
+    Finalize(m,out,data);
+    o := RootInto(m,out);
+  }
+
+  lemma AtZero(m: Mode, data: Bytes)
+    requires |data| < Limit
+    ensures At(m,Empty(m),data,0)
+    ensures Aligned(Empty(m)) && Empty(m).chunks % 4096 == 0
+  {
+    Init(m);
+    assert data[..0] == [];
+    assert Empty(m).chunks == 0;
+  }
+
+  lemma PlusSpan(n: nat)
+    requires n%4096 == 0
+    ensures (n+4096)%4096 == 0
+  {}
+
+  lemma {:isolate_assertions} {:fuel Digits,0,0} {:fuel RightEdge,0,0} FinalBatch(m: Mode, h: S, data: Bytes, at: nat, d: nat, count: nat)
+      returns (o: Node)
+    requires At(m,h,data,at) && Aligned(h) && h.chunks % 4096 == 0
+    requires (d == 2 || d == 4) && 1 <= count <= Pow(12-d)
+    requires |data|-at == 1024*Units(count,d) && 1 <= Units(count,d) <= 4096
+    ensures o == Root(m,data)
+  {
+    Capacity();
+    PowAdd(10,2);
+    assert Pow(12) == 4096;
+    assert |data[at..]| == 1024*Units(count,d);
+    var s := Accumulate(m,h.chunks,data[at..],d,12-d,count);
+    var node := FinalizeGroups(m,s,d,count);
+    var t := TreeOf(Flatten(s));
+    assert node == Eval(m,t) && |Leaves(t)| == Units(count,d);
+    var root := FoldComplete(m,h,data,at,12,t);
+    o := RightEdge(m,Store(m,h.stack),node);
+  }
+
+  // The optimized path is a single bounded stack. Accumulate proves the
+  // data operations on this exact range of complete groups.
+  lemma ExactCount(len: nat, d: nat) returns (batch: nat)
+    requires d == 2 || d == 4
+    requires 1024*Pow(d) <= len
+    requires if d == 2 then %{exact4} else %{exact16}
+    ensures 1 <= batch <= Pow(12-d) && len == 1024*Units(batch,d)
+    ensures 1 <= Units(batch,d) <= 4096
+  {
+    Capacity();
+    var at := %{initialOffset};
+    batch := %{initialBatch};
+    var width := 1024*Pow(d);
+    assert len%width == 0 && len <= 4194304;
+    while !%{endBatch}
+      invariant 0 <= at <= len && at%width == 0
+      invariant at == batch*width
+      decreases len-at
+    {
+      if d == 2 {
+        at := %{advance4};
+      } else {
+        at := %{advance16};
+      }
+      batch := %{increment};
+      assert %{carries} == Zeros(batch);
+    }
+    Value(batch,d);
+    if d == 2 {} else {}
+  }
+
+  // Flush the real temporary stack at the cap, or leave its compact
+  // chronological prefix on the main stack for a shorter final group.
+  lemma {:isolate_assertions} Commit(m: Mode, h: S, data: Bytes, base: nat, at: nat,
+      d: nat, count: nat) returns (out: S)
+    requires At(m,h,data,base) && Aligned(h) && h.chunks % 4096 == 0
+    requires d == 2 || d == 4
+    requires 1 <= count <= Pow(12-d) && at == base+count*(1024*Pow(d)) && at <= |data|
+    ensures At(m,out,data,at) && Aligned(out)
+    ensures out.chunks == h.chunks+count*Pow(d)
+    ensures count == Pow(12-d) ==> out.chunks%4096 == 0
+    ensures d == 4 ==> out.chunks%16 == 0
+  {
+    Capacity();
+    PowAdd(10,2);
+    assert Pow(12) == 4096;
+    Value(count,d);
+    Cut(data,base,at);
+    assert |data[base..at]| == 1024*Units(count,d);
+    assert h.chunks % Pow(d+(12-d)) == 0;
+    out := PushGroups(m,h,data[..base],data[base..at],d,12-d,count);
+    if d == 2 {} else {}
+    if count == Pow(12-d) {
+      assert count*Pow(d) == 4096;
+      PlusSpan(h.chunks);
+      assert out.chunks == h.chunks+4096;
+    }
+  }
+
+  // Directly follow the outer loop. At entry to a batch, base is the
+  // offset of the first byte that has not yet reached the main stack.
+  lemma FullRuns(m: Mode, data: Bytes, d: nat)
+      returns (h: S, base: nat, at: nat, batch: nat)
+    requires d == 2 || d == 4
+    requires 1024*Pow(d) <= |data| < Limit
+    ensures At(m,h,data,base) && Aligned(h) && h.chunks % 4096 == 0
+    ensures 1 <= batch <= Pow(12-d) && at == base+batch*(1024*Pow(d))
+    ensures at <= |data| < at+1024*Pow(d)
+  {
+    Capacity();
+    Init(m);
+    h := Empty(m);
+    var len := |data|;
+    var width := 1024*Pow(d);
+    at := %{initialOffset};
+    base := 0;
+    batch := %{initialBatch};
+    assert data[..0] == [];
+    while !(if d == 2 then %{stop4} else %{stop16})
+      invariant At(m,h,data,base) && Aligned(h) && h.chunks % 4096 == 0
+      invariant batch <= Pow(12-d) && at == base+batch*width && at <= len
+      invariant batch == 0 ==> at == 0
+      decreases len-at
+    {
+      if (if d == 2 then %{full4} else %{full16}) {
+        assert batch == Pow(12-d);
+        h := Commit(m,h,data,base,at,d,batch);
+        base := at;
+        batch := %{resetBatch};
+      }
+      assert batch < Pow(12-d);
+      if d == 2 {
+        at := %{advance4};
+      } else {
+        at := %{advance16};
+      }
+      batch := %{increment};
+      assert %{carries} == Zeros(batch);
+    }
+    assert at > 0;
+  }
+
+  lemma {:isolate_assertions} {:fuel Digits,0,0} Large(m: Mode, data: Bytes, d: nat) returns (o: Node)
+    requires d == 2 || d == 4
+    requires 1024*Pow(d) <= |data| < Limit
+    ensures o == Root(m,data)
+  {
+    Capacity();
+    var len := |data|;
+    if (if d == 2 then %{exact4} else %{exact16}) {
+      var count := ExactCount(len,d);
+      AtZero(m,data);
+      assert At(m,Empty(m),data,0) && Aligned(Empty(m)) && Empty(m).chunks % 4096 == 0;
+      assert 1 <= count <= Pow(12-d);
+      assert |data|-0 == 1024*Units(count,d) && 1 <= Units(count,d) <= 4096;
+      o := FinalBatch(m,Empty(m),data,0,d,count);
+      return;
+    }
+    var h, base, at, count := FullRuns(m,data,d);
+    Value(count,d);
+    if %{endBatch} {
+      assert |data|-base == 1024*Units(count,d);
+      if d == 2 {} else {}
+      assert 1 <= Units(count,d) <= 4096;
+      o := FinalBatch(m,h,data,base,d,count);
+      return;
+    }
+    var mid := Commit(m,h,data,base,at,d,count);
+    if d == 4 && %{tail8} {
+      o := FinalLanes(m,mid,data,at,3);
+    } else if d == 4 && %{tail4} {
+      o := FinalLanes(m,mid,data,at,2);
+    } else {
+      o := FromStream(m,mid,data,at,d == 2);
+    }
+  }
+
+  // This is the physical depth update after placing the batch in its
+  // spare slot. AddGroup and CarryLength supply the two preconditions.
+  lemma Depth(depth: nat, batch: nat, height: nat)
+    requires batch > 0 && depth <= height && Zeros(batch) <= depth
+    ensures %{initialDepth} == 0 && %{resetDepth} == 0
+    ensures %{addRow} == depth+1 && %{mergeRow} == depth-1
+    ensures 1 <= depth+1-%{carries} <= height+1
+  {}
+
+  lemma Dispatch(m: Mode, data: Bytes, wasm: bool, keyed: bool) returns (o: Node)
+    requires |data| < Limit
+    ensures o == Root(m,data) && Digest(m.compress,o) == Hash(m,data)
+  {
+    Capacity();
+    var len := %{messageSize};
+    if %{single} {
+      SingleChunk(m,data);
+      o := Chunks.Partial(m,data,0);
+    } else if %{twoLeaves} {
+      o := TwoChunks(m,data);
+    } else if %{fourLeaves} {
+      o := Direct(m,data,2);
+    } else if %{nativeOnly} && %{eightLeaves} {
+      o := Direct(m,data,3);
+    } else if %{nativeOnly} && %{sixteenLeaves} {
+      o := Direct(m,data,4);
+    } else if keyed || (if %{isWasm} then %{small4} else %{small16}) {
+      Init(m);
+      assert data[..0] == [];
+      o := FromStream(m,Empty(m),data,0,wasm);
+    } else {
+      o := Large(m,data,if %{isWasm} then 2 else 4);
+    }
+  }
+
+  // Keep the event order of the two source functions. The same label may
+  // be shared only if both ASTs lower to the very same expression.
+  @from hash_multi_chunk(key: [u32; 8], flags: u32, bytes: [u8]) -> [u8; 32]
+  @bind bytes.len |data|
+  @bind len len
+  @bind at at
+  @bind batch batch
+  @bind gdepth depth
+  @save messageSize let len
+  @save twoLeaves if
+  @match let c0 compress_chunk(key, bytes, 0, 0, flags)
+  @match let c1 compress_partial_chunk(key, flags, bytes[CHUNK_LEN..len], 1, 0)
+  @match return words_to_bytes32(parent_cv(c0, c1, key, flags | ROOT))
+  @match end
+  @save fourLeaves if
+  @match let cvs compress_4chunks(key, bytes, 0, 0, flags)
+  @match let o parent_output(parent_cv(cvs[0], cvs[1], key, flags), parent_cv(cvs[2], cvs[3], key, flags), key, flags)
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @save isWasm if
+  @save small4 if
+  @match let h hasher(key, flags)
+  @match eval h.update(bytes)
+  @match return h.finish()
+  @match end
+  @match let kv splat_key_x4(key)
+  @match let gstack [[std.simd.u32x4.splat(0u32); 8]; 11]
+  @save initialDepth let gdepth
+  @save initialBatch let batch
+  @save initialOffset let at
+  @save exact4 if
+  @match loop
+  @save endBatch if
+  @match break
+  @match end
+  @match eval compress_4chunks_x4_into(mut gstack[gdepth], kv, bytes, at, batch << 2, flags)
+  @save advance4 set at
+  @save increment set batch
+  @save addRow set gdepth
+  @save carries for _ 0
+  @save mergeRow set gdepth
+  @match eval merge_gstack4_top(kv, mut gstack, gdepth - 1, flags)
+  @match end
+  @match continue
+  @match end
+  @match let o finalize_gstack4(gstack, gdepth, key, flags)
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @match let h hasher(key, flags)
+  @match loop
+  @save stop4 if
+  @match break
+  @match end
+  @save full4 if
+  @match eval push_subtree_cv(mut h, collapse4_to_cv(gstack[0], key, flags), GSTACK4_SHIFT)
+  @save resetBatch set batch
+  @save resetDepth set gdepth
+  @match end
+  @match eval compress_4chunks_x4_into(mut gstack[gdepth], kv, bytes, at, h.chunks + (batch << 2), flags)
+  @save advance4 set at
+  @save increment set batch
+  @save addRow set gdepth
+  @save carries for _ 0
+  @save mergeRow set gdepth
+  @match eval merge_gstack4_top(kv, mut gstack, gdepth - 1, flags)
+  @match end
+  @match continue
+  @match end
+  @save endBatch if
+  @match let o finalize_gstack4(gstack, gdepth, key, flags)
+  @match for i 0 h.depth
+  @match set o parent_output(h.stack[h.depth - 1 - i], chaining_value(o), key, flags)
+  @match end
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @match eval flush_gstack4(mut h, gstack, gdepth, batch, GSTACK4_BATCHES, GSTACK4_SHIFT)
+  @match eval h.update(bytes[at..len])
+  @match return h.finish()
+  @match end
+  @save eightLeaves if
+  @match let g [[0u32; 8]; 8]
+  @match eval compress_8chunks_into(mut g, key, bytes, 0, 0, flags)
+  @match let o collapse8_to_output(g, key, flags)
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @save sixteenLeaves if
+  @match let g [[0u32; 16]; 8]
+  @match eval compress_16chunks_into(mut g, key, bytes, 0, 0, flags)
+  @match let o collapse16_to_output(g, key, flags)
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @save small16 if
+  @match let h hasher(key, flags)
+  @match eval h.update(bytes)
+  @match return h.finish()
+  @match end
+  @match let gstack [[[0u32; 16]; 8]; 9]
+  @save initialDepth let gdepth
+  @save initialBatch let batch
+  @save initialOffset let at
+  @save exact16 if
+  @match loop
+  @save endBatch if
+  @match break
+  @match end
+  @match eval compress_16chunks_into(mut gstack[gdepth], key, bytes, at, batch << 4, flags)
+  @save advance16 set at
+  @save increment set batch
+  @save addRow set gdepth
+  @save carries for _ 0
+  @save mergeRow set gdepth
+  @match eval merge_gstack_top(key, mut gstack, gdepth - 1, flags)
+  @match end
+  @match continue
+  @match end
+  @match let o finalize_gstack(gstack, gdepth, key, flags)
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @match let h hasher(key, flags)
+  @match loop
+  @save stop16 if
+  @match break
+  @match end
+  @save full16 if
+  @match eval push_subtree_cv(mut h, collapse16_to_cv(gstack[0], key, flags), GSTACK_SHIFT)
+  @save resetBatch set batch
+  @save resetDepth set gdepth
+  @match end
+  @match eval compress_16chunks_into(mut gstack[gdepth], key, bytes, at, h.chunks + (batch << 4), flags)
+  @save advance16 set at
+  @save increment set batch
+  @save addRow set gdepth
+  @save carries for _ 0
+  @save mergeRow set gdepth
+  @match eval merge_gstack_top(key, mut gstack, gdepth - 1, flags)
+  @match end
+  @match continue
+  @match end
+  @save endBatch if
+  @match let o finalize_gstack(gstack, gdepth, key, flags)
+  @match for i 0 h.depth
+  @match set o parent_output(h.stack[h.depth - 1 - i], chaining_value(o), key, flags)
+  @match end
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @match eval flush_gstack(mut h, gstack, gdepth, batch, GSTACK_BATCHES, GSTACK_SHIFT)
+  @save tail8 if
+  @match let g8 [[0u32; 8]; 8]
+  @match eval compress_8chunks_into(mut g8, key, bytes, at, h.chunks, flags)
+  @match let o collapse8_to_output(g8, key, flags)
+  @match for i 0 h.depth
+  @match set o parent_output(h.stack[h.depth - 1 - i], chaining_value(o), key, flags)
+  @match end
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @save tail4 if
+  @match let cvs compress_4chunks(key, bytes, at, h.chunks, flags)
+  @match let o parent_output(parent_cv(cvs[0], cvs[1], key, flags), parent_cv(cvs[2], cvs[3], key, flags), key, flags)
+  @match for i 0 h.depth
+  @match set o parent_output(h.stack[h.depth - 1 - i], chaining_value(o), key, flags)
+  @match end
+  @match return words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match end
+  @match eval h.update(bytes[at..len])
+  @match eval h.finish()
+  @done
+
+  @from hash_multi_chunk_keyed(key: [u32; 8], flags: u32, bytes: [u8]) -> [u8; 32]
+  @bind bytes.len |data|
+  @bind len len
+  @save messageSize let len
+  @save twoLeaves if
+  @match let c0 compress_chunk(key, bytes, 0, 0, flags)
+  @match let c1 compress_partial_chunk(key, flags, bytes[CHUNK_LEN..len], 1, 0)
+  @match let m [ c0[0], c0[1], c0[2], c0[3], c0[4], c0[5], c0[6], c0[7], c1[0], c1[1], c1[2], c1[3], c1[4], c1[5], c1[6], c1[7], ]
+  @match defer blake3_wipe_words16(mut m)
+  @match let out words_to_bytes32(compress_cv(key, m, 0, BLOCK_LEN.to_u32(), flags | PARENT | ROOT))
+  @match eval blake3_wipe_words(mut c0)
+  @match eval blake3_wipe_words(mut c1)
+  @match return out
+  @match end
+  @match end
+  @save fourLeaves if
+  @match let cvs compress_4chunks(key, bytes, 0, 0, flags)
+  @match let p0 parent_cv(cvs[0], cvs[1], key, flags)
+  @match let p1 parent_cv(cvs[2], cvs[3], key, flags)
+  @match let o parent_output(p0, p1, key, flags)
+  @match let out words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match for i 0 4
+  @match eval blake3_wipe_words(mut cvs[i])
+  @match end
+  @match eval blake3_wipe_words(mut p0)
+  @match eval blake3_wipe_words(mut p1)
+  @match eval blake3_wipe_output(mut o)
+  @match return out
+  @match end
+  @save nativeOnly if
+  @save eightLeaves if
+  @match let g [[0u32; 8]; 8]
+  @match eval compress_8chunks_into(mut g, key, bytes, 0, 0, flags)
+  @match let o collapse8_to_output(g, key, flags)
+  @match let out words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match eval blake3_wipe_g8(mut g)
+  @match eval blake3_wipe_output(mut o)
+  @match return out
+  @match end
+  @save sixteenLeaves if
+  @match let g [[0u32; 16]; 8]
+  @match eval compress_16chunks_into(mut g, key, bytes, 0, 0, flags)
+  @match let o collapse16_to_output(g, key, flags)
+  @match let out words_to_bytes32(compress_cv(o.cv, o.block, 0, o.block_len, o.flags | ROOT))
+  @match eval blake3_wipe_g16(mut g)
+  @match eval blake3_wipe_output(mut o)
+  @match return out
+  @match end
+  @match end
+  @match let h hasher(key, flags)
+  @match defer h.volatile_zero()
+  @match eval h.update(bytes)
+  @match eval h.finish()
+  @match end
+  @done
+
+  @from std.hash.blake3(bytes: [u8]) -> [u8; 32]
+  @bind bytes.len len
+  @bind material.len len
+  @save single if
+  @match eval hash_single_chunk(IV, 0, bytes)
+  @match else
+  @match eval hash_multi_chunk(IV, 0, bytes)
+  @match end
+  @done
+
+  @from std.hash.blake3_keyed(key: [u8; 32], bytes: [u8]) -> [u8; 32]
+  @bind bytes.len len
+  @bind material.len len
+  @match let k key_words(key)
+  @match defer blake3_wipe_words(mut k)
+  @save single if
+  @match eval hash_single_chunk(k, KEYED_HASH, bytes)
+  @match else
+  @match eval hash_multi_chunk_keyed(k, KEYED_HASH, bytes)
+  @match end
+  @match end
+  @done
+
+  @from std.hash.blake3_derive_key(context: str, material: [u8]) -> [u8; 32]
+  @bind bytes.len len
+  @bind material.len len
+  @match let k derive_key_cv(context)
+  @match defer blake3_wipe_words(mut k)
+  @save single if
+  @match eval hash_single_chunk(k, DERIVE_KEY_MATERIAL, material)
+  @match else
+  @match eval hash_multi_chunk_keyed(k, DERIVE_KEY_MATERIAL, material)
+  @match end
+  @match end
+  @done
+}

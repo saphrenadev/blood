@@ -1,0 +1,29 @@
+module Groups where
+import Blake3
+import Stream
+
+// An entry in a transposed stack is a complete subtree. Recover each
+// node without marking it as a root. Only the first depth cells are live.
+cells4 : CV -> W -> [11][8][4]W -> [11]Node
+cells4 k f xs = [top4 k f (transpose row) | row <- xs]
+
+cells16 : CV -> W -> [9][8][16]W -> [9]Node
+cells16 k f xs = [top16 k f (transpose row) | row <- xs]
+
+finalGroup : {n} (fin n, n >= 1, n <= 11) => CV -> W -> [n]Node -> Count -> Node
+finalGroup k f cells depth = path@endIndex
+  where
+    endIndex = depth-1
+    path : [11]Node
+    path = [cells@endIndex] #
+           [parent k f (nodeCV (cells@(if i < endIndex then endIndex-i-1 else 0))) (nodeCV right)
+           | i <- ([0..9] : [10]Count) | right <- take`{10} path]
+
+// A non-full group appends its live CVs in stack order. Even the
+// inactive cells outside that range must retain their original bytes.
+flushGroup : {n} (fin n, n >= 1) => State -> [n]Node -> Count -> Count -> State
+flushGroup (used,i,t,d,xs,k,v,f,b) cells depth chunks =
+  (used,i,t+chunks,d+depth,ys,k,v,f,b)
+  where
+    ys = [if (d <= j) && (j < d+depth) then nodeCV (cells@(j-d)) else old
+         | old <- xs | j <- ([0..53] : [54]Count)]

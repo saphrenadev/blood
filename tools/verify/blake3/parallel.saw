@@ -1,0 +1,21 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "slice.saw";
+include "simd.saw";
+include "tree.saw";
+include "chunks.saw";
+include "cleanup.saw";
+include "multi.saw";
+include "batches.saw";
+
+checkMulti {{4096 : Count}} (\k f b -> {{ four k f 0 b }}) [fourChunks,buildCV,buildNode,cv,toBytes];
+checkMulti {{8192 : Count}} (\k f b -> {{ eightNode k f 0 b }}) [eightChunks,node8,cv,toBytes];
+checkMulti {{16384 : Count}} (\k f b -> {{ sixteen k f 0 b }}) [sixteenChunks,node16,cv,toBytes];
+
+include "subtrees.saw";
+checkSubtree {{8192 : Count}} {{3 : Count}} (\k f t b -> {{ nodeCV (eightNode k f t b) }}) [eightChunks,tree8];
+checkSubtree {{16384 : Count}} {{4 : Count}} (\k f t b -> {{ nodeCV (sixteen k f t b) }}) [sixteenChunks,tree16];
+
+include "prefix.saw";
+print "Verified parallel chunk kernels and public fast paths";

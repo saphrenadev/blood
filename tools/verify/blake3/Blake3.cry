@@ -79,3 +79,95 @@ property gArithmetic a b c d x y = g a b c d x y == [p,q,r,s]
     s = ror (d1 ^ p) 8
     r = sum32 c1 s 0
     q = ror (b1 ^ r) 7
+
+type CV = [8]W
+type Count = [64]
+type Bytes n = [n][8]
+
+decode : {n} (fin n) => Bytes (4*n) -> [n]W
+decode bytes = [join (reverse group) | group <- split`{n} bytes]
+
+encode : {n} (fin n) => [n]W -> Bytes (4*n)
+encode words = join [little w | w <- words]
+
+chaining : CV -> Block -> Count -> W -> W -> CV
+chaining key block t len flags = take (compress key block t len flags)
+
+// Each column of the transposed layout denotes an independent call.
+parallel : {n} (fin n) => [8][n]W -> [16][n]W -> [n]W -> [n]W -> [n]W -> [8][n]W
+parallel keys msgs lo hi flags =
+  transpose [chaining key m (h#l) 64 f | key <- transpose keys | m <- transpose msgs
+                                       | h <- hi | l <- lo | f <- flags]
+
+// A node remains uncompressed at the root until we know the XOF counter.
+// Tuple order matches the compiler ABI (counter, block, input CV, length, flags).
+type Node = (Count,Block,CV,W,W)
+parent : CV -> W -> CV -> CV -> Node
+parent key f l r = (0,l#r,key,64,f || 4)
+
+nodeCV : Node -> CV
+nodeCV (t,m,k,n,f) = chaining k m t n f
+
+parentCV : CV -> W -> CV -> CV -> CV
+parentCV key f l r = nodeCV (parent key f l r)
+
+outputBlock : Node -> Count -> Bytes 64
+outputBlock (_,m,k,n,f) t = encode (compress k m t n (f || 8))
+
+digest : Node -> Bytes 32
+digest node = take (outputBlock node 0)
+
+property codecKey k = decode (encode (k : CV)) == k
+property codecBlock b = encode (decode`{16} b) == b
+property rootPrefix t m k n f = digest (t,m,k,n,f) == encode (chaining k m 0 n (f || 8))
+
+// Reduce adjacent pairs. Repeated application gives the balanced subtree
+// at the top of a SIMD batch. Keep the last parent as a Node, without ROOT.
+pairs : {n} (fin n) => CV -> W -> [2*n]CV -> [n]CV
+pairs k f xs = [parentCV k f l r | [l,r] <- split`{n} xs]
+
+top2 : CV -> W -> [2]CV -> Node
+top2 k f [l,r] = parent k f l r
+
+top4 : CV -> W -> [4]CV -> Node
+top4 k f xs = top2 k f (pairs k f xs)
+
+top8 : CV -> W -> [8]CV -> Node
+top8 k f xs = top4 k f (pairs k f xs)
+
+top16 : CV -> W -> [16]CV -> Node
+top16 k f xs = top8 k f (pairs k f xs)
+
+// A final partial block is zero-padded independently of the bytes in unused
+// storage. All byte counts 0..64 include the empty and exactly full cases.
+padded : Bytes 64 -> Count -> Block
+padded bytes n = decode`{16} [if i < n then b else 0 | b <- bytes | i <- [0..63]]
+
+chunkFlags : W -> Count -> Count -> W
+chunkFlags f i endIndex = f || (if i == 0 then 1 else 0) || (if i == endIndex then 2 else 0)
+
+fullStates : CV -> W -> Count -> Bytes 1024 -> [17]CV
+fullStates k f t bytes = states
+  where
+    states = [k] # [chaining v (decode`{16} b) t 64 (chunkFlags f i 15)
+                   | v <- take`{16} states | b <- split`{16} bytes | i <- [0..15]]
+
+fullCV : CV -> W -> Count -> Bytes 1024 -> CV
+fullCV k f t bytes = (fullStates k f t bytes)@16
+
+batchCVs : {n} (fin n, n <= 2^^64) => CV -> W -> Count -> Bytes (1024*n) -> [n]CV
+batchCVs k f t bytes = [fullCV k f (t + i) b | b <- split`{n} bytes | i <- [0...]]
+
+// The final block is held back even when completely full. The empty
+// message consists of a single block with its length set to zero.
+chunkNode : CV -> W -> Count -> Bytes 1024 -> Count -> Node
+chunkNode k f t bytes n = (t, padded ((split`{16} bytes)@i) remBytes, v, drop`{32} remBytes, chunkFlags f i i)
+  where
+    i = if n == 0 then 0 else (n-1) / 64
+    remBytes = n - 64*i
+    v = (fullStates k f t bytes)@i
+
+partialCV : CV -> W -> Count -> Bytes 1024 -> Count -> W -> CV
+partialCV k f t bytes n extra = chaining v m t l (flags || extra)
+  where
+    (_,m,v,l,flags) = chunkNode k f t bytes n

@@ -1,0 +1,162 @@
+include "Append.dfy"
+
+// The cursor is an absolute offset in the concatenation of all updates.
+// Subtracting the initial offset gives Blood's local 'at'. In particular,
+// |input|-at always denotes the number of bytes left in this update.
+module Cursor {
+  import opened Tree
+  import opened Reference
+  import opened Storage
+  import opened State
+  import opened Batches
+
+  ghost predicate At(m: Mode, h: S, input: Bytes, at: nat) {
+    at <= |input| < Limit && Valid(m,h,input[..at])
+  }
+
+  lemma Cut(input: Bytes, start: nat, end: nat)
+    requires start <= end <= |input|
+    ensures input[..start]+input[start..end] == input[..end]
+  {}
+
+  lemma Copy(m: Mode, h: S, input: Bytes, at: nat, n: nat) returns (out: S)
+    requires At(m,h,input,at) && at+n <= |input| && |h.block|+n <= 64
+    ensures At(m,out,input,at+n) && |out.block| == |h.block|+n
+  {
+    Cut(input,at,at+n);
+    out := Fill(m,h,input[..at],input[at..at+n]);
+  }
+
+  lemma BlockAt(m: Mode, h: S, input: Bytes, at: nat) returns (out: S)
+    requires At(m,h,input,at) && h.block == [] && at+64 <= |input|
+    ensures At(m,out,input,at+64) && out.block == []
+  {
+    Cut(input,at,at+64);
+    out := Absorb(m,h,input[..at],input[at..at+64]);
+  }
+
+  @from finish_partial_chunk(mut h: std.hash.Blake3, bytes: [u8]) -> u64
+  // This routine is only called after the fits-in-buffer exit failed.
+  // start is the global offset corresponding to local byte zero.
+  lemma Partial(m: Mode, h: S, input: Bytes, start: nat) returns (out: S, at: nat)
+    requires At(m,h,input,start) && |h.block|+|input|-start > 64
+    ensures start <= at < |input| && At(m,out,input,at)
+    ensures out.block == [] && (Aligned(out) || |input|-at <= 64)
+  {
+    @bind bytes.len (|input|-start)
+    @bind h.block_len |out.block|
+    @bind h.blocks out.blocks
+    @bind len len
+    @bind need need
+    @bind take take
+    @bind at (at-start)
+    out := h;
+    at := start + @{let at};
+    var len := @{let len};
+    @match eval flush_waiting_block(mut h)
+    if |out.block| == 64 {
+      out := Flush(m,out,input[..at]);
+    }
+    if @{if} {
+      var need := @{let need};
+      var take := @{let take};
+      @match eval fill_waiting_block(mut h, bytes, 0, take)
+      out := Copy(m,out,input,at,take);
+      at := start + @{set at};
+      if @{if} {
+        @match return at
+        assert false;
+      }
+      @match end
+      @match eval flush_waiting_block(mut h)
+      assert at < |input| && |out.block| == 64;
+      out := Flush(m,out,input[..at]);
+    }
+    @match end
+    @match loop
+    while !@{if}
+      invariant start <= at < |input| && At(m,out,input,at) && out.block == []
+      decreases |input|-at
+    {
+      @match break
+      @match end
+      @match eval absorb_block_at(mut h, bytes, at)
+      out := BlockAt(m,out,input,at);
+      at := start + @{set at};
+    }
+    @match continue
+    @match end
+    @match eval at
+  }
+  @done
+
+  lemma LaneSpan(m: Mode, h: S, input: Bytes, at: nat, count: nat) returns (out: S)
+    requires At(m,h,input,at) && Aligned(h) && at+count*1024 <= |input|
+    ensures At(m,out,input,at+count*1024) && Aligned(out)
+  {
+    var end := at+count*1024;
+    Cut(input,at,end);
+    out := PushLanes(m,h,input[..at],input[at..end]);
+  }
+
+  lemma PowerSpan(m: Mode, h: S, input: Bytes, at: nat, d: nat) returns (out: S)
+    requires At(m,h,input,at) && Aligned(h) && d < 54 && h.chunks % Pow(d) == 0
+    requires at+Pow(d)*1024 <= |input|
+    ensures At(m,out,input,at+Pow(d)*1024) && Aligned(out)
+    ensures out.chunks == h.chunks+Pow(d)
+  {
+    var end := at+Pow(d)*1024;
+    Cut(input,at,end);
+    out := PushPower(m,h,input[..at],input[at..end],d);
+  }
+
+  // The SIMD prefix excludes block 15. Finish every lane but the last
+  // with CHUNK_END and keep the final CV in the active chunk.
+  lemma {:isolate_assertions} PrefixLane(m: Mode, n: nat, b: Bytes)
+    requires |b| == 1024
+    ensures ValueOf(m,Leaf(Chunk(n,b))) ==
+      Chain(m.compress,N(Prefix(m,n,b[..960]),b[960..],n,64,m.flags | 2))
+  {
+    var prev := b[..960];
+    var last := b[960..];
+    Last(m,n,prev,last);
+    assert prev+last == b;
+    assert LeafNode(m,Chunk(n,prev+last)) ==
+      N(Prefix(m,n,prev), Pad(last), n, |last|, m.flags | Start(|prev|/64) | 2);
+    assert LastStart(|b|,64) == 960;
+    assert Pad(b[960..]) == b[960..];
+    assert Start(15) == 0;
+    assert LeafNode(m,Chunk(n,b)) ==
+      N(Prefix(m,n,b[..960]),b[960..],n,64,m.flags | 2);
+    assert Eval(m,Leaf(Chunk(n,b))) == LeafNode(m,Chunk(n,b));
+    assert ValueOf(m,Leaf(Chunk(n,b))) == Chain(m.compress,LeafNode(m,Chunk(n,b)));
+  }
+
+  lemma ExactLanes(m: Mode, h: S, input: Bytes, at: nat, count: nat) returns (out: S)
+    requires At(m,h,input,at) && Aligned(h) && (count == 4 || count == 8)
+    requires |input|-at == count*1024
+    ensures At(m,out,input,|input|-64) && out.block == [] && out.blocks == 15
+  {
+    var base := |input|-1024;
+    var j := |input|-64;
+    var k := 0;
+    var mid := h;
+    while k < count-1
+      invariant 0 <= k <= count-1 && At(m,mid,input,at+k*1024) && Aligned(mid)
+      invariant mid.chunks == h.chunks+k
+    {
+      var pos := at+1024*k;
+      assert pos+960 == at+1024*k+15*64;
+      PrefixLane(m,mid.chunks,input[pos..pos+1024]);
+      mid := LaneSpan(m,mid,input,pos,1);
+      k := k+1;
+    }
+    assert mid.chunks*1024 == base;
+    var cv := Prefix(m,mid.chunks,input[base..j]);
+    out := mid.(cv := cv,blocks := 15);
+    assert input[..j][..base] == input[..base] && input[..base][..base] == input[..base];
+    assert input[..j][base..j] == input[base..j];
+    assert input[..j][j..] == [];
+  }
+
+}

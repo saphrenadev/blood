@@ -1,0 +1,52 @@
+namespace lift
+
+priv fn file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, path: p } => fail std.sys.io(kind, p),
+        std.Malformed { .. } => fail std.sys.io(.Invalid, "invalid UTF-8 in $path"),
+    }
+}
+
+priv fn check() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let src = file("../std/hash.blood")?
+    let tree = match (try blood.parse(src)) {
+        .Ok(t) => t,
+        .Err(_) => fail std.sys.io(.Invalid, "cannot parse std/hash.blood"),
+    }
+    let seen: Vec<str> = []
+    for entry in std.sys.Fs.list("../proof")? {
+        if !entry.name.ends_with(".dfy.in") { continue }
+        let input = file("../proof/${entry.name}")?
+        let rendered = translate(tree, src, input, mut seen)?
+        let name = entry.name[0..entry.name.len()-3].clone()
+        std.sys.Fs.write_atomic("../proof/$name", rendered)?
+    }
+    if seen.len() != 45 { fail std.sys.io(.Invalid, "expected 45 source bodies, found ${seen.len()}") }
+    // These two routines have complete standalone LLVM contracts.
+    // A new entry point needs an explicit proof before the suite can pass.
+    for item in tree.items {
+        if !(item.kind is .Fn { .. }) { continue }
+        let name = item.name
+        if !name.starts_with("std.hash.Blake3.") && !name.starts_with("std.hash.blake3") { continue }
+        if name == "std.hash.Blake3.volatile_zero" || name == "std.hash.blake3_tag" { continue }
+        let found = for lowered in seen {
+            if lowered == name { break true }
+        } else { false }
+        if !found { fail std.sys.io(.Invalid, "uncovered BLAKE3 function $name") }
+    }
+    std.sys.Stdio.write_out("Lowered ${seen.len()} Blood function bodies\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        match (try check()) {
+            .Ok(_) => 0,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("Source translation failed at $e")
+                1
+            },
+        }
+    }
+}

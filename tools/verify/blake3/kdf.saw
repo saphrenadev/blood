@@ -1,0 +1,77 @@
+// Use the verified updater to hash a multiblock context in CONTEXT
+// mode, then route the resulting key through the MATERIAL domain.
+let longContext n = do {
+  normalCall;
+  out <- llvm_alloc cvType;
+  (bytes,ptr) <- exactInput n;
+  llvm_execute_func [out,ptr,llvm_term n];
+  llvm_points_to out (llvm_term {{ contextCV (bytes#zero) n }});
+  tlsClean;
+};
+let contextAt n = if eval_bool {{ n <= 64 }} then do {
+  short <- llvm_verify mod "blood$std.hash.derive_key_cv_short$5425558bac16768bb1d561a6d7ec288d" [cv] false (shortContext n true) links;
+  llvm_verify mod "blood$std.hash.derive_key_cv$0ccf78037547441b4670718cd4b97ebb" [short] false (shortContext n false) links;
+} else do {
+  u <- activeAt n;
+  r <- rootAt {{ ((n-1) % 64)+1 }} {{ 0 : Count }};
+  l <- llvm_verify mod "blood$std.hash.derive_key_cv_long$190bfbed71dfb2205965d66a4271c6a0" [makeState,u,r,cv,zeroProof] false (longContext n) links;
+  llvm_verify mod "blood$std.hash.derive_key_cv$0ccf78037547441b4670718cd4b97ebb" [l] false (longContext n) links;
+};
+let kdfString n inlineStr = if inlineStr then do {
+  (bytes,p) <- stringInput n true;
+  let b = if eval_bool {{ n == 0 }} then {{ zero : Bytes 1024 }} else {{ bytes#zero : Bytes 1024 }};
+  return (b,p);
+} else do {
+  (bytes,ptr) <- exactInput n;
+  p <- llvm_alloc_readonly_aligned 8 (llvm_type "{i8*, i64, i64}");
+  llvm_points_to p (llvm_struct_value [ptr,llvm_term n,llvm_term n]);
+  return ({{bytes#zero : Bytes 1024}},p);
+};
+let contextState n = do {
+  normalCall;
+  out <- llvm_alloc stateType;
+  (bytes,p) <- kdfString n false;
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ initial (contextCV bytes n) 64 }});
+  tlsClean;
+};
+let kdfSetup n len inlineStr = do {
+  normalCall;
+  out <- llvm_alloc digestType;
+  (context,p) <- kdfString n inlineStr;
+  (material,mp) <- exactInput len;
+  llvm_execute_func [out,p,mp,llvm_term len];
+  let k = {{ contextCV context n }};
+  if eval_bool {{ len <= 1024 }} then
+    llvm_points_to out (llvm_term {{ digest (chunkNode k 64 0 (material#zero) len) }})
+  else
+    llvm_points_to out (llvm_term {{ digest (two k 64 material) }});
+  tlsClean;
+};
+let initialFromContext n context = do {
+  if eval_bool {{ n > 64 }} then do {
+    init <- llvm_verify mod "blood$std.hash.Blake3.derive_key$715729a917242c395dea9fda62b788d2" [context,makeState] false (contextState n) links;
+    return ();
+  } else return ();
+};
+let useMaterial n len context materialProof = do {
+  heap <- llvm_verify mod "blood$std.hash.blake3_derive_key$e972d9e7e94e9dbf3c2e9d863fe896fa" [context,materialProof] false (kdfSetup n len false) links;
+  if eval_bool {{ n < 24 }} then do {
+    small <- llvm_verify mod "blood$std.hash.blake3_derive_key$e972d9e7e94e9dbf3c2e9d863fe896fa" [context,materialProof] true (kdfSetup n len true) links;
+    return ();
+  } else return ();
+  print {{ (n,len) }};
+};
+
+let checkKdf n len = do {
+  context <- contextAt n;
+  materialProof <- if eval_bool {{ len <= 1024 }} then do {
+    partial <- partialAt len;
+    llvm_verify mod "blood$std.hash.hash_single_chunk$bb452b339e405f30fc542b653d054979" [partial,toBytes] false (singleSpec len) links;
+  } else do {
+    tail <- partialAt {{len-1024}};
+    llvm_verify mod "blood$std.hash.hash_multi_chunk_keyed$7dfe97161f0efe1a097fd61725a04fc3" [headChunk,tail,cv,toBytes] false (multiSetup len (\k f b -> {{ two k f b }}) true) links;
+  };
+  initialFromContext n context;
+  useMaterial n len context materialProof;
+};

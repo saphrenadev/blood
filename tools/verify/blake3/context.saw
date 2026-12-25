@@ -1,0 +1,43 @@
+let shortContext n api = do {
+  out <- llvm_alloc cvType;
+  (bytes,ptr) <- exactInput n;
+  if api then do {
+    (loc,site) <- blameArgs;
+    llvm_execute_func [out,ptr,llvm_term n,loc,site];
+  } else llvm_execute_func [out,ptr,llvm_term n];
+  llvm_points_to out (llvm_term {{ shortKey (bytes#zero) n }});
+};
+
+let stringInput n inlineStr = do {
+  if inlineStr then do {
+    bytes <- llvm_fresh_var "inline context and slack" (llvm_array 23 i8);
+    p <- llvm_alloc_readonly_aligned 8 (llvm_type "{[23 x i8], i8}");
+    llvm_points_to p (llvm_struct_value [llvm_term bytes,llvm_term {{ 0x80 + drop`{56} n }}]);
+    return ({{ bytes # (zero : Bytes 41) }},p);
+  } else do {
+    (b,ptr) <- exactInput n;
+    p <- llvm_alloc_readonly_aligned 8 (llvm_type "{i8*, i64, i64}");
+    llvm_points_to p (llvm_struct_value [ptr,llvm_term n,llvm_term n]);
+    return ({{ b # zero : Bytes 64 }},p);
+  };
+};
+
+let initContext n inlineStr = do {
+  out <- llvm_alloc stateType;
+  (bytes,p) <- stringInput n inlineStr;
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ initial (shortKey bytes n) 64 }});
+};
+// A zero-byte override is closed and SAW evaluates its CV eagerly. Also
+// expand compression in that caller so both sides use the concrete value.
+let contextProof n = if eval_bool {{ n == 0 }} then z3 else links;
+let checkContext n = do {
+  short <- llvm_verify mod "blood$std.hash.derive_key_cv_short$5425558bac16768bb1d561a6d7ec288d" [cv] false (shortContext n true) links;
+  ctx <- llvm_verify mod "blood$std.hash.derive_key_cv$0ccf78037547441b4670718cd4b97ebb" [short] false (shortContext n false) links;
+  heap <- llvm_verify mod "blood$std.hash.Blake3.derive_key$715729a917242c395dea9fda62b788d2" [ctx,makeState] false (initContext n false) links;
+  if eval_bool {{ n < 24 }} then do {
+    inlineProof <- llvm_verify mod "blood$std.hash.Blake3.derive_key$715729a917242c395dea9fda62b788d2" [ctx,makeState] true (initContext n true) (contextProof n);
+    return ();
+  } else return ();
+  print n;
+};

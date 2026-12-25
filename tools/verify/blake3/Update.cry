@@ -1,0 +1,28 @@
+module Update where
+import Stream
+import Blake3
+
+copied : Bytes 64 -> Count -> Bytes 64 -> Count -> Bytes 64
+copied b off bytes count =
+  [if (i >= off) && (i < off+count) then bytes@(drop`{58} (i-off)) else old | old <- b | i <- [0..63]]
+
+fill : State -> Bytes 64 -> Count -> State
+fill (n,i,t,d,xs,k,v,f,b) bytes count =
+  (n+count,i,t,d,xs,k,v,f,copied b n bytes count)
+
+absorbed : State -> Bytes 64 -> State
+absorbed (n,i,t,d,xs,k,v,f,b) bytes =
+  (n,i+1,t,d,xs,k,chaining v (decode`{16} bytes) t 64 (chunkFlags f i 15),f,b)
+
+// At an exact chunk boundary, an update of at most one chunk consumes
+// the nonfinal full blocks and buffers the final 1..64 bytes.
+active : State -> Bytes 1024 -> Count -> State
+active (_,_,t,d,xs,k,_,f,b) bytes len = (n,i,t,d,xs,k,v,f,waiting)
+  where
+    i = if len == 0 then 0 else (len-1)/64
+    n = len-64*i
+    v = (fullStates k f t bytes)@i
+    waiting = copied b 0 ((split`{16} bytes)@i) n
+
+contextCV : Bytes 1024 -> Count -> CV
+contextCV bytes len = decode`{8} (digest (chunkNode iv 32 0 bytes len))

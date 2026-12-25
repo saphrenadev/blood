@@ -1,0 +1,244 @@
+include "Rows.dfy"
+
+module Groups {
+  import opened Tree
+  import opened Forest
+  import opened Reference
+  import opened Storage
+  import opened Rows
+
+  ghost predicate Packed(s: Stack, d: nat) {
+    s == [] || (Deep(s[0],d) && Packed(s[1..],d))
+  }
+
+  ghost function Matrix(m: Mode, s: Stack, d: nat): seq<seq<CV>>
+    requires Packed(s,d)
+    ensures |Matrix(m,s,d)| == |s|
+  {
+    if s == [] then [] else Matrix(m,s[1..],d)+[Row(m,s[0],d)]
+  }
+
+  // merge_gstack_top and merge_gstack4_top overwrite the second-to-last
+  // group and leave all older entries alone. The last entry becomes dead.
+  lemma Combine(m: Mode, s: Stack, t: T, d: nat, k: nat) returns (rows: seq<seq<CV>>)
+    requires Packed(s,d) && Deep(t,d) && k <= |s|
+    ensures Packed(Carry(s,t,k),d)
+    ensures rows == Matrix(m,Carry(s,t,k),d)
+    ensures k == 0 ==> rows == Matrix(m,s,d)+[Row(m,t,d)]
+    decreases k
+  {
+    var stack := Matrix(m,s,d);
+    var right := Row(m,t,d);
+    if k == 0 {
+      rows := stack+[right];
+      assert ([t]+s)[0] == t && ([t]+s)[1..] == s;
+    } else {
+      var i := |s|-1;
+      var merged := Pairs(m,stack[i]+right);
+      var p := Join(s[0],t);
+      assert Deep(p,d+1);
+      Reduce(m,p,d);
+      assert merged == Row(m,p,d);
+      assert stack[..i] == Matrix(m,s[1..],d);
+      rows := Combine(m,s[1..],p,d,k-1);
+    }
+  }
+
+  // A batch unit is 2^d chunks. At entry there are b complete units.
+  // There is always a spare stack slot before the subsequent carries.
+  lemma AddGroup(m: Mode, s: Stack, b: nat, d: nat, height: nat, incoming: T)
+      returns (out: Stack)
+    requires Packed(s,d) && Digits(s,Pow(d),b)
+    requires b < Pow(height)
+    requires Canonical(incoming) && |Leaves(incoming)| == Pow(d)
+    ensures |s| <= height && Zeros(b+1) <= |s|
+    ensures out == Carry(s,incoming,Zeros(b+1))
+    ensures Packed(out,d) && Digits(out,Pow(d),b+1)
+    ensures Flatten(out) == Flatten(s)+Leaves(incoming)
+    ensures |out| <= height+1
+    ensures Deep(incoming,d) && Row(m,incoming,d) == MapLeaves(m,Leaves(incoming))
+  {
+    StackBound(s,Pow(d),b,height);
+    Load(m,incoming,d);
+    assert Power(Pow(d));
+    Push(s,incoming,Pow(d),b);
+    out := Carry(s,incoming,Zeros(b+1));
+    var combined := Combine(m,s,incoming,d,Zeros(b+1));
+    CarryLength(s,incoming,Zeros(b+1));
+  }
+
+  // collapse*_to_cv on each live row recovers the chronological
+  // sequence stored by an ordinary streaming stack.
+  ghost function CollapseStack(m: Mode, s: Stack, d: nat): seq<CV>
+    requires d > 0 && Packed(s,d)
+  {
+    if s == [] then [] else
+      CollapseStack(m,s[1..],d) + [Chain(m.compress,Collapse(m,Row(m,s[0],d),d))]
+  }
+
+  lemma CollapseEach(m: Mode, s: Stack, d: nat)
+    requires d > 0 && Packed(s,d)
+    ensures CollapseStack(m,s,d) == Store(m,s)
+    decreases |s|
+  {
+    if s != [] {
+      CollapseCorrect(m,s[0],d);
+      CollapseEach(m,s[1..],d);
+    }
+  }
+
+  // The top row supplies the uncompressed output node. Walk the older
+  // rows backwards, always keeping the new parent pending for ROOT.
+  lemma FinalizeCells(m: Mode, older: seq<CV>, first: Node) returns (node: Node)
+    ensures node == RightEdge(m,older,first)
+  {
+    var depth := |older|+1;
+    var top := %{top};
+    node := first;
+    var i := 0;
+    assert older[..top] == older;
+    while i < %{finishCount}
+      invariant 0 <= i <= top
+      invariant RightEdge(m,older[..top-i],node) == RightEdge(m,older,first)
+    {
+      var j := top-1-i;
+      assert 0 <= j < |older|;
+      var pending := older[..top-i];
+      assert pending[j] == older[j] && pending[..j] == older[..j];
+      assert RightEdge(m,pending,node) ==
+        RightEdge(m,pending[..j],Parent(m,pending[j],Chain(m.compress,node)));
+      node := Parent(m,older[j],Chain(m.compress,node));
+      i := i+1;
+    }
+    assert older[..top-i] == [];
+  }
+
+  // In a short flush the chronological prefix is copied to the live
+  // stack in increasing order. The full case is a single subtree push.
+  lemma ShortFlush(older: seq<CV>, newer: seq<CV>, n: nat, d: nat,
+      count: nat, cap: nat) returns (cells: seq<CV>, chunks: nat)
+    requires d == 2 || d == 4
+    requires count < cap && (newer == [] ==> count == 0)
+    requires |older|+|newer| <= 54
+    ensures cells == older+newer && chunks == n+count*Pow(d)
+    ensures |cells| <= 54
+  {
+    Capacity();
+    var depth := |older|;
+    var gdepth := |newer|;
+    cells := older;
+    chunks := n;
+    if %{flushFull} {
+      assert false;
+    } else if %{nonempty} {
+      var base := %{base};
+      assert %{fits};
+      var i := 0;
+      assert older+newer[..0] == older;
+      while i < %{copyCount}
+        invariant 0 <= i <= gdepth
+        invariant cells == older+newer[..i]
+      {
+        assert base+i == |cells| && |cells| < 54;
+        cells := cells+[newer[i]];
+        assert newer[..i]+[newer[i]] == newer[..i+1];
+        i := i+1;
+      }
+      depth := %{newDepth};
+      assert depth == |cells| && newer[..i] == newer;
+      chunks := if d == 2 then %{flush4} else %{flush16};
+    } else {
+      assert newer == [] && older+newer == older;
+    }
+  }
+
+  lemma FinalizeGroups(m: Mode, s: Stack, d: nat, b: nat) returns (node: Node)
+    requires d > 0 && b > 0 && Packed(s,d) && Digits(s,Pow(d),b)
+    ensures s != [] && Flatten(s) != []
+    ensures node == Eval(m,TreeOf(Flatten(s)))
+    ensures node == RightEdge(m,CollapseStack(m,s[1..],d),Collapse(m,Row(m,s[0],d),d))
+  {
+    assert Power(Pow(d));
+    FinishFull(s,Pow(d),b);
+    CollapseCorrect(m,s[0],d);
+    CollapseEach(m,s[1..],d);
+    node := FinalizeCells(m,CollapseStack(m,s[1..],d),Collapse(m,Row(m,s[0],d),d));
+    RightEdgeCorrect(m,s[1..],s[0]);
+    Unique(Fold(s[1..],s[0]),TreeOf(Flatten(s)));
+  }
+
+  lemma StoreAppend(m: Mode, older: Stack, newer: Stack)
+    ensures Store(m,newer+older) == Store(m,older)+Store(m,newer)
+    decreases |newer|
+  {
+    if newer != [] {
+      assert (newer+older)[0] == newer[0];
+      assert (newer+older)[1..] == newer[1..]+older;
+      StoreAppend(m,older,newer[1..]);
+    } else { assert newer+older == older; }
+  }
+
+  @from finalize_gstack4(gstack: [[simd<u32, 4>; 8]; 11], gdepth: u64, key: [u32; 8], flags: u32) -> Blake3Output requires gdepth >= 1 && gdepth <= GSTACK4_DEPTH
+  @bind gdepth depth
+  @bind top top
+  @save top let top
+  @match let o collapse4_to_output(gstack[top], key, flags)
+  @save finishCount for i 0
+  @match set o parent_output(collapse4_to_cv(gstack[top - 1 - i], key, flags), chaining_value(o), key, flags)
+  @match end
+  @match eval o
+  @done
+  @from flush_gstack4(mut h: std.hash.Blake3, gstack: [[simd<u32, 4>; 8]; 11], gdepth: u64, batch: u64, max_batches: u64, subtree_shift: u64) requires gdepth <= GSTACK4_DEPTH && h.depth <= 54 && gdepth <= 54 - h.depth
+  @bind batch count
+  @bind max_batches cap
+  @bind gdepth gdepth
+  @bind h.depth depth
+  @bind base base
+  @bind h.chunks n
+  @save flushFull if
+  @match eval push_subtree_cv(mut h, collapse4_to_cv(gstack[0], h.key, h.flags), subtree_shift)
+  @match else
+  @save nonempty if
+  @save base let base
+  @save fits assert
+  @save copyCount for i 0
+  @match set h.stack[base + i] collapse4_to_cv(gstack[i], h.key, h.flags)
+  @match end
+  @save newDepth set h.depth
+  @save flush4 set h.chunks
+  @match end
+  @match end
+  @done
+
+  @from finalize_gstack(gstack: [[[u32; 16]; 8]; 9], gdepth: u64, key: [u32; 8], flags: u32) -> Blake3Output requires gdepth >= 1 && gdepth <= GSTACK_DEPTH
+  @bind gdepth depth
+  @bind top top
+  @save top let top
+  @match let o collapse16_to_output(gstack[top], key, flags)
+  @save finishCount for i 0
+  @match set o parent_output(collapse16_to_cv(gstack[top - 1 - i], key, flags), chaining_value(o), key, flags)
+  @match end
+  @match eval o
+  @done
+  @from flush_gstack(mut h: std.hash.Blake3, gstack: [[[u32; 16]; 8]; 9], gdepth: u64, batch: u64, max_batches: u64, subtree_shift: u64) requires gdepth <= GSTACK_DEPTH && h.depth <= 54 && gdepth <= 54 - h.depth
+  @bind batch count
+  @bind max_batches cap
+  @bind gdepth gdepth
+  @bind h.depth depth
+  @bind base base
+  @bind h.chunks n
+  @save flushFull if
+  @match eval push_subtree_cv(mut h, collapse16_to_cv(gstack[0], h.key, h.flags), subtree_shift)
+  @match else
+  @save nonempty if
+  @save base let base
+  @save fits assert
+  @save copyCount for i 0
+  @match set h.stack[base + i] collapse16_to_cv(gstack[i], h.key, h.flags)
+  @match end
+  @save newDepth set h.depth
+  @save flush16 set h.chunks
+  @match end
+  @match end
+  @done
+}

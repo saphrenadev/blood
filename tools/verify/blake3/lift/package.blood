@@ -1,0 +1,7 @@
+Package {
+    name: "lift"
+    src: "."
+    entry: "lift.main"
+    deps: [Dep { name: "blood", caps: [.Net] }]
+    caps: [.Net, .Env, .Stdio, .Fs]
+}

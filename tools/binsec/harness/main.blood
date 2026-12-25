@@ -2065,4 +2065,10 @@ pub fn main() -> () {
         assert ct_tls_hkdf_extract_sha384_long_salt(k, m[0..48], mut o[0..48]) == 1u64 && !std.crypto.ct_eq_fixed(o[0..48], z[0..48]); o = [0u8; 64]
         assert ct_tls_hkdf_extract_sha512_long_salt(k, m, mut o) == 1u64 && !std.crypto.ct_eq_fixed(o, z)
     }
+    {
+        let k: [u8; 32] = [0x36u8; 32]; let o: [u8; 32] = [0u8; 32]
+        assert ct_blake3_wide_hash(k, mut o) == 1u64 && ct_blake3_wide_derive(k, mut o) == 1u64
+        assert ct_blake3_wide_keyed(k, k, mut o) == 1u64 && ct_blake3_wide_stream(k, k, mut o) == 0u64
+        b3w_smoke()
+    }
 }

@@ -1,0 +1,18 @@
+module Carry where
+import Blake3
+import Stream
+
+// Parameterization of the incoming counter by the number of low set
+// bits at the selected subtree scale. All remaining high bits are fresh.
+incoming : Count -> Count -> Count -> Count
+incoming high merges shift =
+  ((((high << (merges+1)) || ((1 << merges)-1)) << shift) && 0x003fffffffffffff)
+
+afterPush : State -> CV -> Count -> Count -> State
+afterPush (n,i,t,d,xs,k,v,f,b) value merges shift =
+  (n,i,t+(1<<shift),j+1,update xs j (values@merges),k,v,f,b)
+  where
+    j = d-merges
+    values : [55]CV
+    values = [value] # [parentCV k f (xs@(if q < d then d-1-q else 0)) right
+                       | q <- ([0..53] : [54]Count) | right <- take`{54} values]

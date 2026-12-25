@@ -1,0 +1,17 @@
+let blockSpec = do {
+  out <- llvm_alloc (llvm_array 16 i32);
+  (b,p) <- byteInput "bytes" 64;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [out,p,llvm_term {{ 64 : Count }},zero64,loc,site];
+  llvm_points_to out (llvm_term {{ decode`{16} b }});
+};
+readBlock <- llvm_verify mod "blood$std.hash.load_block$6ad29f1d544ce98959ce8dc04b1483e4" [] false blockSpec z3;
+let tailSpec n = do {
+  out <- llvm_alloc (llvm_array 16 i32);
+  (b,p) <- exactInput n;
+  (loc,site) <- blameArgs;
+  llvm_execute_func [out,p,llvm_term n,zero64,llvm_term n,loc,site];
+  llvm_points_to out (llvm_term {{ decode`{16} (b # zero : Bytes 64) }});
+};
+let tailSizes = eval_list {{ [0..64] : [65]Count }};
+readTails <- for tailSizes (\n -> llvm_verify mod "blood$std.hash.load_partial_block$72bb48be8a267b41e627176bedcaf41e" [] false (tailSpec n) z3);

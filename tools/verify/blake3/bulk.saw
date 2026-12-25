@@ -1,0 +1,52 @@
+include "base.saw";
+import "Bulk.cry";
+include "compression.saw";
+include "adapters.saw";
+include "slice.saw";
+include "state.saw";
+include "update.saw";
+include "stream.saw";
+include "cleanup.saw";
+include "output.saw";
+include "multi.saw";
+
+shortRoot <- rootAt {{1 : Count}} {{1 : Count}};
+shortFinish <- finishAt {{1 : Count}} {{1 : Count}} shortRoot;
+shortTail <- activeAt {{1 : Count}};
+
+// The ordinary fallback also calls finish, which uses the normal-return
+// record. Test both public entry points and both internal mode dispatchers.
+let plainFallback n node = do {
+  normalCall;
+  multiApi n node false;
+  tlsClean;
+};
+let fallback n node plainDeps updated = do {
+  direct <- llvm_verify mod "blood$std.hash.hash_multi_chunk$86ca84bc889370f665c300ee85bb9ff7" plainDeps false (multiSetup n node true) links;
+  mac <- llvm_verify mod "blood$std.hash.hash_multi_chunk_keyed$7dfe97161f0efe1a097fd61725a04fc3" [makeState,updated,shortFinish,zeroProof] false (multiSetup n node true) links;
+  plain <- llvm_verify mod "blood$std.hash.blake3$e4e073a341b10b83087abcf07464358a" [direct] false (plainFallback n node) links;
+  keyed <- llvm_verify mod "blood$std.hash.blake3_keyed$15aad4c7e214ce5f3f203521b3bf8240" [mac,toWords] false (multiApi n node true) links;
+  print n;
+};
+
+stream2 <- streamAt {{2049 : Count}} (\h b -> {{ after2 h b }}) [rowsCV,buildCV];
+fallback {{2049 : Count}} (\k f b -> {{ extraByte k f 2 (two k f (take`{2048} b)) (drop`{2048} b) }})
+  [makeState,stream2,shortFinish] stream2;
+
+include "simd.saw";
+include "tree.saw";
+include "prefix.saw";
+end4 <- streamAt {{4096 : Count}} (\h b -> {{ exact4 h b }}) [fourPrefix,cv,buildCV];
+end8 <- streamAt {{8192 : Count}} (\h b -> {{ exact8 h b }}) [eightPrefix,cv,buildCV];
+
+stream4 <- streamAt {{4097 : Count}} (\h b -> {{ after4 h b }}) [mix4,buildCV];
+fallback {{4097 : Count}} (\k f b -> {{ extraByte k f 4 (four k f 0 (take`{4096} b)) (drop`{4096} b) }})
+  [makeState,stream4,shortFinish] stream4;
+stream8 <- streamAt {{8193 : Count}} (\h b -> {{ after8 h b }}) [mix8,tree8];
+fallback {{8193 : Count}} (\k f b -> {{ extraByte k f 8 (eightNode k f 0 (take`{8192} b)) (drop`{8192} b) }})
+  [makeState,stream8,shortFinish] stream8;
+
+stream16 <- streamAt {{16385 : Count}} (\h b -> {{ after16 h b }}) [mix8,tree16];
+fallback {{16385 : Count}} (\k f b -> {{ extraByte k f 16 (sixteen k f 0 (take`{16384} b)) (drop`{16384} b) }})
+  [makeState,mix8,tree16,shortTail,shortFinish] stream16;
+print "Verified large streaming updates and one-shot fallbacks";

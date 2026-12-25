@@ -1,0 +1,51 @@
+// Byte order, truncation and parent node construction.
+prove_print z3 {{ codecKey }};
+prove_print z3 {{ codecBlock }};
+prove_print links {{ rootPrefix }};
+let nodeType = llvm_type "{i64, [16 x i32], [8 x i32], i32, i32}";
+let cvType = llvm_array 8 i32;
+let digestType = llvm_array 32 i8;
+let encodeSpec = do {
+  out <- llvm_alloc digestType;
+  (v,p) <- keyInput "words";
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ encode v }});
+};
+let decodeSpec = do {
+  out <- llvm_alloc cvType;
+  (b,p) <- byteInput "key" 32;
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ decode`{8} b }});
+};
+toBytes <- llvm_verify mod "blood$std.hash.words_to_bytes32$a385dc65d972e5fff7834a8366187aff" [] false encodeSpec z3;
+toWords <- llvm_verify mod "blood$std.hash.key_words$d043673282ecf384e185871c0b2f0eaf" [] false decodeSpec z3;
+let parentSpec ty project = do {
+  out <- llvm_alloc ty;
+  (l,lp) <- keyInput "left";
+  (r,rp) <- keyInput "right";
+  (k,kp) <- keyInput "key";
+  f <- llvm_fresh_var "mode" i32;
+  llvm_execute_func [out,lp,rp,kp,llvm_term f];
+  llvm_points_to out (llvm_term (project {{ parent k f l r }}));
+};
+let asNode n = n;
+let asCV n = {{ nodeCV n }};
+let asDigest n = {{ digest n }};
+buildNode <- llvm_verify mod "blood$std.hash.parent_output$53f0ee4944229160692c09c904612986" [] false (parentSpec nodeType asNode) z3;
+buildCV <- llvm_verify mod "blood$std.hash.parent_cv$0db476cb7adcc29cd26438c330632244" [cv] false (parentSpec cvType asCV) links;
+let chainingSpec = do {
+  out <- llvm_alloc cvType;
+  (o,p) <- readonly "node" nodeType 8;
+  llvm_execute_func [out,p];
+  llvm_points_to out (llvm_term {{ nodeCV o }});
+};
+chain <- llvm_verify mod "blood$std.hash.chaining_value$dbb80afc321d0beccf0e9a24c67d0580" [cv] false chainingSpec links;
+let plainParent ty project = do {
+  out <- llvm_alloc ty;
+  (l,lp) <- keyInput "left";
+  (r,rp) <- keyInput "right";
+  llvm_execute_func [out,lp,rp];
+  llvm_points_to out (llvm_term (project {{ parent iv 0 l r }}));
+};
+plainCV <- llvm_verify mod "blood$std.hash.blake3_parent_cv$21c819d2c3207835357fa2eb54448b34" [buildCV] false (plainParent cvType asCV) links;
+plainRoot <- llvm_verify mod "blood$std.hash.blake3_parent_root$37a7fe7f8a193fbb2f5633587dc3083d" [buildNode,cv,toBytes] false (plainParent digestType asDigest) links;

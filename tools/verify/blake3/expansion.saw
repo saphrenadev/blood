@@ -1,0 +1,12 @@
+include "base.saw";
+include "compression.saw";
+include "adapters.saw";
+include "state.saw";
+include "cleanup.saw";
+include "slice.saw";
+include "output.saw";
+include "xof.saw";
+finishIntoAt {{ 0 : Count }} {{ 0 : Count }} {{ 0 : Count }};
+finishIntoAt {{ 61 : Count }} {{ 2 : Count }} {{ 131 : Count }};
+finishIntoAt {{ 64 : Count }} {{ 54 : Count }} {{ 64 : Count }};
+checkOutputs outputs;

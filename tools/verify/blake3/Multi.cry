@@ -1,0 +1,18 @@
+module Multi where
+import Blake3
+
+// Exactly two leaves. A full 1024-byte right edge is still a chunk node.
+two : {n} (fin n, n <= 1024) => CV -> W -> Bytes (1024+n) -> Node
+two k f bytes = parent k f left (nodeCV right)
+  where
+    left = fullCV k f 0 (take`{1024} bytes)
+    right = chunkNode k f 1 (drop`{1024} bytes # zero) (`n : Count)
+
+four : CV -> W -> Count -> Bytes 4096 -> Node
+four k f t bytes = top4 k f (batchCVs`{4} k f t bytes)
+
+eightNode : CV -> W -> Count -> Bytes 8192 -> Node
+eightNode k f t bytes = top8 k f (batchCVs`{8} k f t bytes)
+
+sixteen : CV -> W -> Count -> Bytes 16384 -> Node
+sixteen k f t bytes = top16 k f (batchCVs`{16} k f t bytes)

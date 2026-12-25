@@ -1,0 +1,24 @@
+import "Prefix.cry";
+let fourPrefixSpec = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 (llvm_array 4 i32));
+  (k,kp) <- matrix "keys" 8 4;
+  (b,p) <- byteInput "batch" 4096;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "base" i64;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,kp,p,llvm_term {{4096 : Count}},zero64,llvm_term t,llvm_term f,llvm_term {{15 : Count}},loc,site];
+  llvm_points_to out (llvm_term {{ fourStates k f t b 15 }});
+  done;
+};
+let eightPrefixSpec = do {
+  out <- llvm_alloc_aligned 16 (llvm_array 8 (llvm_array 8 i32));
+  (k,kp) <- keyInput "key";
+  (b,p) <- byteInput "batch" 8192;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "base" i64;
+  f <- llvm_fresh_var "flags" i32;
+  llvm_execute_func [out,kp,p,llvm_term {{8192 : Count}},zero64,llvm_term t,llvm_term f,llvm_term {{15 : Count}},loc,site];
+  llvm_points_to out (llvm_term {{ beforeLast`{8} k f t b }});
+};
+fourPrefix <- llvm_verify mod "blood$std.hash.compress_4chunks_x4_blocks$f9483239e11c41209475cbb04b57fd76" [mix4] false fourPrefixSpec links;
+eightPrefix <- llvm_verify mod "blood$std.hash.compress_8chunks_x8_blocks$a085959a24a551bfa8110e5ccd31ebf7" [mix8] false eightPrefixSpec links;

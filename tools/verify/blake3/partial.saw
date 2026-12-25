@@ -1,0 +1,14 @@
+// All byte strings at a selected size, including arbitrary key, counter,
+// base flags and final-block flags. No spare bytes are allocated.
+let partialSpec n = do {
+  out <- llvm_alloc (llvm_array 8 i32);
+  (k,kp) <- keyInput "key";
+  (b,p) <- exactInput n;
+  (loc,site) <- blameArgs;
+  t <- llvm_fresh_var "counter" i64;
+  f <- llvm_fresh_var "flags" i32;
+  e <- llvm_fresh_var "last flags" i32;
+  llvm_execute_func [out,kp,llvm_term f,p,llvm_term n,llvm_term t,llvm_term e,loc,site];
+  llvm_points_to out (llvm_term {{ partialCV k f t (b # zero : Bytes 1024) n e }});
+};
+let partialAt n = llvm_verify mod "blood$std.hash.compress_partial_chunk$329bd45dc709ae3d60a27f0907f77868" [rowsCV] false (partialSpec n) links;
