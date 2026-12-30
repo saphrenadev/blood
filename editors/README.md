@@ -9,7 +9,7 @@ Syntax grammars and editor extensions for Blood.
 | Neovim | Highlighting, folds, indentation, toggling `//` comments, language server | [Install the plugin and the parser](nvim/README.md) |
 | Sublime Text | Highlighting | [Copy one file](sublime/README.md#install) |
 
-`blood lsp` is the language server. It runs over stdin and stdout, shows errors while you type, and answers hover, go to definition, go to type definition for locals, symbols and folding. Completion, rename and find references aren't there yet. So far only the Neovim page shows how to start it.
+`blood lsp` is the language server. It runs over stdin and stdout, shows errors while you type, and answers hover, go to definition, go to type definition for locals, direct call hierarchy, symbols and folding. Completion, rename and find references aren't there yet. So far only the Neovim page shows how to start it.
 
 The rest of this page is for working on the grammars.
 

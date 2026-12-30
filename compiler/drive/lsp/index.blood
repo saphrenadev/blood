@@ -807,6 +807,7 @@ priv fn lsp_index_from_read(
 
     let defs: Vec<LspDefInfo> = Vec.with_capacity(kept_rows.len())
     let defs_by_path: Map<str, Vec<u64>> = Map.new()
+    let call_sites: Map<K2EdgeKey, Vec<blood.lsp.ByteSpan>> = Map.new()
     let expr_targets_by_def: Map<u64, Map<u32, u64>> = Map.new()
     let idx_defs_by_rel: Map<str, Vec<blood.lsp.IndexedDef>> = Map.new()
     let pkg_by_rel: Map<str, str> = Map.new()
@@ -843,6 +844,9 @@ priv fn lsp_index_from_read(
             item_span = blood.lsp.ByteSpan.new(item_file_lo, span_hi)
             let label_kind = if d.tag == "test" { LspLabelKind.Literal } else { LspLabelKind.Ident }
             sel_span = lsp_find_selection_span(stripped, item_file_lo, d.name.label, label_kind, item_span)
+            if d.loaded && !blood.drive_core.pkg_external_dir(rel) && lsp_callable(d.tag) {
+                lsp_index_calls(read, d, stripped, item_file_lo, out_idx, row_to_out, mut call_sites)
+            }
         }
         // `k2_attached` only attaches unexpanded derive stubs (`has_span == false`), so a spanned
         // item never has a parent row; `parent_row` only names `container` for those stubs.
@@ -956,6 +960,7 @@ priv fn lsp_index_from_read(
     be.indexed_digests.clear()
     be.nav_by_uri = next_nav_by_uri
     be.type_nav_by_uri.clear()
+    be.call_sites = move call_sites
     be.uri_by_rel = uri_by_rel.clone()
     be.has_indexed = true
 }

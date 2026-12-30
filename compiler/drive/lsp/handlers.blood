@@ -75,6 +75,7 @@ priv fn lsp_clear_index(mut be: LspBackend) {
     be.failing_closed = Set.new()
     be.nav_by_uri = Map.new()
     be.type_nav_by_uri.clear()
+    be.call_sites.clear()
     be.uri_by_rel = Map.new()
     be.has_indexed = false
 }
@@ -1196,6 +1197,27 @@ priv fn lsp_backend_handle(
             lsp_check_std_fresh(mut be)
             let result = lsp_resolve_type_definition(be, doc, byte_offset)
             .Definition { id, result, token }
+        }
+        .PrepareCallHierarchy { id, doc, byte_offset, token } => {
+            lsp_ensure_roots(mut be)
+            lsp_rootless_focus_doc(mut be, doc.uri)
+            lsp_check_std_fresh(mut be)
+            let result = lsp_prepare_call(be, doc, byte_offset)
+            .PrepareCallHierarchy { id, result, token }
+        }
+        .IncomingCalls { id, item, token } => {
+            let result: Vec<blood.lsp.CallHierarchyIncomingCall> = []
+            for (caller, from_ranges) in move lsp_call_links(mut be, item, .Incoming) {
+                result.push(blood.lsp.CallHierarchyIncomingCall { caller, from_ranges })
+            }
+            .IncomingCalls { id, result, token }
+        }
+        .OutgoingCalls { id, item, token } => {
+            let result: Vec<blood.lsp.CallHierarchyOutgoingCall> = []
+            for (to, from_ranges) in move lsp_call_links(mut be, item, .Outgoing) {
+                result.push(blood.lsp.CallHierarchyOutgoingCall { to, from_ranges })
+            }
+            .OutgoingCalls { id, result, token }
         }
         .DocumentSymbols { id, doc, token } => {
             lsp_ensure_roots(mut be)

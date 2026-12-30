@@ -67,6 +67,9 @@ priv fn null_reply(move action: LspAction) -> LspReply {
         .Hover { id, token, .. } => .Hover { id, result: .None, token },
         .Definition { id, token, .. } | .TypeDefinition { id, token, .. } =>
             .Definition { id, result: .None, token },
+        .PrepareCallHierarchy { id, token, .. } => .PrepareCallHierarchy { id, result: .None, token },
+        .IncomingCalls { id, token, .. } => .IncomingCalls { id, result: [], token },
+        .OutgoingCalls { id, token, .. } => .OutgoingCalls { id, result: [], token },
         .DocumentSymbols { id, token, .. } => .DocumentSymbols { id, result: [], token },
         .WorkspaceSymbols { id, token, .. } => .WorkspaceSymbols { id, result: [], token },
     }
@@ -170,6 +173,7 @@ fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) -> LspR
             }
         },
         LspAction.WorkspaceSymbols { id, token, .. } => LspReply.WorkspaceSymbols { id, result: [], token },
+        other => null_reply(move other),
     }
 }
 
@@ -178,6 +182,8 @@ priv fn lsp_test_action_token(ev: LspEvent) -> u64 {
         LspEvent.Action { action } => match action {
             LspAction.Hover { token, .. } => token,
             LspAction.Definition { token, .. } | LspAction.TypeDefinition { token, .. } => token,
+            .PrepareCallHierarchy { token, .. } | .IncomingCalls { token, .. }
+                | .OutgoingCalls { token, .. } => token,
             LspAction.DocumentSymbols { token, .. } => token,
             LspAction.WorkspaceSymbols { token, .. } => token,
             _ => 0u64,
@@ -359,6 +365,7 @@ test "lsp protocol: InitializeResult and recursive DocumentSymbol round-trip wit
     assert wire.contains("\"hoverProvider\":true")
     assert wire.contains("\"definitionProvider\":true")
     assert wire.contains("\"typeDefinitionProvider\":true")
+    assert wire.contains("\"callHierarchyProvider\":true")
     assert wire.contains("\"documentSymbolProvider\":true")
     assert wire.contains("\"workspaceSymbolProvider\":true")
     assert wire.contains("\"foldingRangeProvider\":true")
@@ -440,6 +447,55 @@ test "lsp text: file:// URI converts cleanly for POSIX and Windows paths" {
 
     let bad_scheme: bool = try { let _ = uri_to_path_in("https://example.com/a.blood", posix)?; false } catch { UriError { .. } => true }
     assert bad_scheme
+}
+
+test "lsp call hierarchy round trips items, caller ranges and cancellation" {
+    let s = Server.new("test")
+    let host = lsp_test_host()
+    let _ = lsp_test_step(mut s, mut host, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+    let _ = lsp_test_step(mut s, mut host, r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.blood","languageId":"blood","version":1,"text":"fn f() {}"}}}"#)
+    let prep = s.step_batch([r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/prepareCallHierarchy","params":{"textDocument":{"uri":"file:///a.blood"},"position":{"line":0,"character":3}}}"#])
+    assert prep.len() == 1
+    assert prep[0] is .Action { action: .PrepareCallHierarchy { byte_offset: 3, .. } }
+    let name = lsp_test_range(0, 3, 0, 4)
+    let item = CallHierarchyItem {
+        name: "f", kind: SYMBOL_FUNCTION, uri: "file:///a.blood",
+        range: lsp_test_range(0, 0, 0, 9), selection_range: name,
+    }
+    let frames = server_apply(mut s, .PrepareCallHierarchy {
+        id: .Int { value: 2 }, token: lsp_test_action_token(prep[0]), result: .Some(item.clone()),
+    })
+    assert frames.len() == 1
+    assert frames[0].contains("\"selectionRange\":")
+    let response = std.json.decode<RpcResponse>(frames[0])?
+    let items = std.json.decode<Vec<CallHierarchyItem>>(response.result)?
+    assert items.len() == 1
+    assert items[0] == item
+    let params = std.json.encode(CallHierarchyParams { item: item.clone() })
+    let incoming = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"callHierarchy/incomingCalls\",\"params\":$params}"
+    let outgoing = incoming.replace("incomingCalls", "outgoingCalls")
+    let a = s.step_batch([incoming.clone()])
+    assert a[0] is .Action { action: .IncomingCalls { item: parsed, .. } } && parsed == item
+    let callers = server_apply(mut s, .IncomingCalls {
+        id: .Int { value: 3 }, token: lsp_test_action_token(a[0]),
+        result: [CallHierarchyIncomingCall { caller: item.clone(), from_ranges: [name] }],
+    })
+    assert callers[0].contains("\"from\":{")
+    assert callers[0].contains("\"fromRanges\":[")
+    let b = s.step_batch([outgoing])
+    assert b[0] is .Action { action: .OutgoingCalls { item: parsed, .. } } && parsed == item
+    let callees = server_apply(mut s, .OutgoingCalls {
+        id: .Int { value: 3 }, token: lsp_test_action_token(b[0]),
+        result: [CallHierarchyOutgoingCall { to: item, from_ranges: [name] }],
+    })
+    assert callees[0].contains("\"to\":{")
+    assert callees[0].contains("\"fromRanges\":[")
+    let pending = s.step_batch([incoming])
+    let cancel = s.step_batch([r#"{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":3}}"#])
+    lsp_test_assert_cancelled(cancel[0], .Int { value: 3 })?
+    assert server_apply(mut s, .IncomingCalls {
+        id: .Int { value: 3 }, result: [], token: lsp_test_action_token(pending[0]),
+    }).is_empty()
 }
 
 test "lsp server: lifecycle, sync, diagnostic clearing, cancellation, and stdio loop" {

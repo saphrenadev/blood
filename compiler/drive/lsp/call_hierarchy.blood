@@ -1,0 +1,130 @@
+/// Direct call sites from the same resolved definitions and source spans as Go to Definition.
+namespace blood.drive
+
+priv fn lsp_callable(tag: str) -> bool {
+    tag == "fn" || tag == "test" || tag == "method" || tag == "op"
+}
+
+/// Keep the written callee token, excluding arguments, nested calls and compiler-generated
+/// references. Only a resolved external slot or self-reference establishes a direct edge.
+priv fn lsp_index_calls(
+    read: K2Read,
+    d: K2Def,
+    source: str,
+    item_lo: u64,
+    caller: u64,
+    row_to_out: Map<u64, u64>,
+    mut sites: Map<K2EdgeKey, Vec<blood.lsp.ByteSpan>>,
+) {
+    let raw: [u8] = source
+    for ei in 0..std.num.min(d.def.exprs.len(), d.spans.len()) {
+        let .Call { callee, .. } = d.def.exprs[ei] else { continue }
+        let .Some(id) = k2_slot_id(d, callee) else { continue }
+        let .Some(row) = read.by_id.get_cloned(id) else { continue }
+        let .Some(to) = row_to_out.get_cloned(row) else { continue }
+        let target = read.defs[row]
+        if !lsp_callable(target.tag) || target.anchor is .None { continue }
+        let es = d.spans[ei]
+        let hi = es.rel_lo.to_u64() + es.len.to_u64()
+        if es.len == 0 || hi > raw.len() || hi > std.u32.MAX.to_u64() { continue }
+        let span = blood.TextSpan { lo: es.rel_lo, hi: hi.to_u32() }
+        let .Some(head) = lsp_nav_head_span(raw, span) else { continue }
+        let name = lsp_last_segment(target.name.label)
+        let .Some(token) = lsp_find_last_ident(raw, name, head.lo, head.hi) else { continue }
+        if token.hi != head.hi { continue }
+        let edge = K2EdgeKey { from: caller, to }
+        let site = blood.lsp.ByteSpan.new(item_lo + token.lo, item_lo + token.hi)
+        sites.push_entry<K2EdgeKey, blood.lsp.ByteSpan>(edge, site)
+    }
+}
+
+priv fn lsp_call_item(
+    be: LspBackend,
+    di: u64,
+    uris: Map<str, str>,
+    mut cache: Map<str, Option<(str, blood.lsp.LineIndex)>>,
+) -> Option<blood.lsp.CallHierarchyItem> {
+    if di >= be.defs.len() { return .None }
+    let d = be.defs[di]
+    if !d.has_span || d.is_upstream_std || !lsp_callable(d.tag)
+        || blood.drive_core.pkg_external_dir(d.path) { return .None }
+    let uri = lsp_uri_for_rel(be, uris, d.path) ?? return .None
+    let range = lsp_cached_snapshot_range(be, uris, d.path, d.span, mut cache) ?? return .None
+    if be.open_docs.get_view_str(uri) is .Some(doc)
+        && !lsp_cached_snapshot_live_map(cache, d.path, doc.text).is_unchanged() { return .None }
+    let selection_range = lsp_cached_snapshot_range(
+        be, uris, d.path, d.selection_span, mut cache,
+    ) ?? return .None
+    .Some(blood.lsp.CallHierarchyItem {
+        name: d.name.clone(), detail: .Some(d.display.clone()),
+        kind: blood.lsp.def_tag_to_symbol_kind(d.tag), uri, range, selection_range,
+    })
+}
+
+priv fn lsp_prepare_call(
+    be: LspBackend,
+    doc: blood.lsp.OpenDoc,
+    offset: u64,
+) -> Option<blood.lsp.CallHierarchyItem> needs { std.sys.Fs } {
+    let snap = be.snapshots.get_cloned(doc.uri) ?? return .None
+    if snap.text != doc.text { return .None }
+    let hit = snap.index.lookup(offset) ?? return .None
+    if hit.def_index >= be.defs.len() { return .None }
+    let di = if be.defs[hit.def_index].selection_span.touches(offset) {
+        hit.def_index
+    } else {
+        let to = lsp_resolve_target(be, hit, false) ?? return .None
+        let edge = K2EdgeKey { from: hit.def_index, to }
+        let sites = be.call_sites.get_view(edge) ?? return .None
+        if !sites.any({ site => site.touches(offset) }) { return .None }
+        to
+    }
+    let uris = lsp_open_uri_by_rel(be)
+    let cache: Map<str, Option<(str, blood.lsp.LineIndex)>> = Map.new()
+    lsp_call_item(be, di, uris, mut cache)
+}
+
+@derive(Copy)
+priv enum LspCallDirection { Incoming, Outgoing }
+
+/// Revalidate the client-supplied item against the current workspace. Never interpret a
+/// client offset as an index. Both directions return ranges in the caller's document.
+priv fn lsp_call_links(
+    mut be: LspBackend,
+    item: blood.lsp.CallHierarchyItem,
+    direction: LspCallDirection,
+) -> Vec<(blood.lsp.CallHierarchyItem, Vec<blood.lsp.Range>)> needs { std.os.Libc, std.sys.Fs } {
+    lsp_ensure_roots(mut be)
+    lsp_check_std_fresh(mut be)
+    let rel = lsp_rel_path(be.cfg.root, item.uri) ?? return []
+    let rows = be.defs_by_path.get_view_str(rel) ?? return []
+    let uris = lsp_open_uri_by_rel(be)
+    let cache: Map<str, Option<(str, blood.lsp.LineIndex)>> = Map.new()
+    let di = for row in rows.view_of() {
+        if be.defs[row].name != item.name { continue }
+        let .Some(current) = lsp_call_item(be, row, uris, mut cache) else { continue }
+        if current.kind == item.kind && current.uri == item.uri
+            && current.selection_range == item.selection_range { break row }
+    } else { return [] }
+    let result: Vec<(blood.lsp.CallHierarchyItem, Vec<blood.lsp.Range>)> = []
+    for edge in be.call_sites.keys_view() {
+        let peer = match direction {
+            .Incoming => if edge.to == di { edge.from } else { continue }
+            .Outgoing => if edge.from == di { edge.to } else { continue }
+        }
+        let .Some(other) = lsp_call_item(be, peer, uris, mut cache) else { continue }
+        let .Some(sites) = be.call_sites.get_view(edge) else { continue }
+        let path = be.defs[edge.from].path
+        let ranges: Vec<blood.lsp.Range> = []
+        for span in sites.view_of() {
+            if lsp_cached_snapshot_range(be, uris, path, span, mut cache) is .Some(r) {
+                ranges.push(r)
+            }
+        }
+        if ranges.is_empty() { continue }
+        ranges.sort_by({ a, b => blood.lsp.compare_ranges(a, b) })
+        ranges.dedup()
+        result.push((other, ranges))
+    }
+    result
+}

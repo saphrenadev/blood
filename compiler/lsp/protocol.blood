@@ -2,7 +2,7 @@
 ///
 /// Covers lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), cancellation
 /// (`$/cancelRequest`), full-document sync (`didOpen`, `didChange`, `didSave`, `didClose`), and
-/// diagnostics, hover, definition and type definition, symbols, and folding ranges.
+/// diagnostics, hover, definition and type definition, call hierarchy, symbols, and folding ranges.
 namespace blood.lsp;
 
 /// JSON-RPC protocol version string required on every message.
@@ -250,6 +250,7 @@ pub struct ServerCapabilities {
     hover_provider: bool,
     definition_provider: bool,
     pub type_definition_provider: bool,
+    pub call_hierarchy_provider: bool,
     document_symbol_provider: bool,
     workspace_symbol_provider: bool,
     folding_range_provider: bool,
@@ -322,6 +323,35 @@ pub struct DidSaveTextDocumentParams {
 pub struct TextDocumentPositionParams {
     @std.Json(rename: "textDocument") text_document: TextDocumentIdentifier,
     position: Position,
+}
+
+/// A callable with its full declaration range and the name to select in the editor.
+@derive(std.Json, std.Eq)
+pub struct CallHierarchyItem {
+    pub name: str,
+    pub kind: u32,
+    pub uri: str,
+    pub range: Range,
+    @std.Json(rename: "selectionRange") pub selection_range: Range,
+    @std.Json(omit_empty: true) pub detail: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct CallHierarchyParams {
+    priv item: CallHierarchyItem,
+}
+
+/// Every range belongs to the caller, including for outgoing calls.
+@derive(std.Json, std.Eq)
+pub struct CallHierarchyIncomingCall {
+    @std.Json(rename: "from") pub caller: CallHierarchyItem,
+    @std.Json(rename: "fromRanges") pub from_ranges: Vec<Range>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct CallHierarchyOutgoingCall {
+    pub to: CallHierarchyItem,
+    @std.Json(rename: "fromRanges") pub from_ranges: Vec<Range>,
 }
 
 /// Parameters of `textDocument/documentSymbol`.

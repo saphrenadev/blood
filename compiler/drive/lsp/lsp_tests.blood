@@ -2462,6 +2462,94 @@ priv fn lt_assert_loc_at(
     assert loc.range == want_range
 }
 
+test "lsp call hierarchy groups repeated direct calls and follows unsaved edits (#1254)" {
+    if std.os.target_os() > 1 { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = std.os.temp_dir(sse_tmp(), "blood-lsp-calls")?
+        defer { std.os.remove_all(root) ?? () }
+        std.os.mkdir_all("$root/src")?
+        lt_put("$root/package.blood", "Package { name: \"example\" }\n")?
+        let src = std.text.join([
+            "namespace example",
+            "pub fn make() -> u8 { 21 }",
+            "pub fn main() -> u8 {",
+            "    let x = make()",
+            "    let y = make()",
+            "    x + y",
+            "}",
+            "",
+        ], "\n")
+        let closed = "namespace example.other\npub fn indirect() -> u8 { example.main() }\n"
+        lt_put("$root/src/main.blood", src)?
+        lt_put("$root/src/closed.blood", closed)?
+        let uri = blood.lsp.path_to_uri("$root/src/main.blood")?
+        let closed_uri = blood.lsp.path_to_uri("$root/src/closed.blood")?
+        let be = lsp_backend_new(LspBackendConfig { identity: k2r_identity()? })
+        defer lsp_backend_close(mut be)
+        let _ = lsp_backend_handle(mut be, .Initialize {
+            root_uri: .Some(blood.lsp.path_to_uri(root)?), root_path: .None, encoding: .Utf16,
+        })
+        let id = blood.lsp.RpcId.Int { value: 1 }
+        let doc = lt_doc(uri.clone(), 1, src.clone())
+        lt_assert_clean_diags(lsp_backend_handle(mut be, .DidOpen { doc: doc.clone() }), uri)
+        let first = lt_find_byte(src, "x = make") + 4
+        let second = lt_find_byte(src, "y = make") + 4
+        let .PrepareCallHierarchy { result: .Some(make), token: 2, .. } = lsp_backend_handle(
+            mut be, .PrepareCallHierarchy { id: id.clone(), doc: doc.clone(), byte_offset: first, token: 2 },
+        ) else { assert false; return }
+        assert make.name == "make"
+        assert make.uri == uri
+        assert make.selection_range.start.line == 1
+        assert make.selection_range.start.character == 7
+        for pos in [second, lt_find_byte(src, "make()")] {
+            let rep = lsp_backend_handle(mut be, .PrepareCallHierarchy {
+                id: id.clone(), doc: doc.clone(), byte_offset: pos, token: 3,
+            })
+            assert rep is .PrepareCallHierarchy { result: .Some(found), .. } && found == make
+        }
+        let .IncomingCalls { result: incoming, token: 4, .. } = lsp_backend_handle(
+            mut be, .IncomingCalls { id: id.clone(), item: make.clone(), token: 4 },
+        ) else { assert false; return }
+        assert incoming.len() == 1
+        let main = incoming[0].caller.clone()
+        assert main.name == "main"
+        let want: Vec<blood.lsp.Range> = [
+            blood.lsp.ByteSpan.new(p, p + 4).to_range(doc.index, src, .Utf16) for p in [first, second]
+        ]
+        assert incoming[0].from_ranges == want
+        let .OutgoingCalls { result: outgoing, .. } = lsp_backend_handle(
+            mut be, .OutgoingCalls { id: id.clone(), item: main.clone(), token: 5 },
+        ) else { assert false; return }
+        assert outgoing.len() == 1
+        assert outgoing[0].to == make
+        assert outgoing[0].from_ranges == want
+        let .IncomingCalls { result: more, .. } = lsp_backend_handle(
+            mut be, .IncomingCalls { id: id.clone(), item: main.clone(), token: 6 },
+        ) else { assert false; return }
+        assert more.len() == 1
+        assert more[0].caller.uri == closed_uri
+        assert more[0].from_ranges.len() == 1
+        let call = lt_find_byte(closed, "main()")
+        let expected = blood.lsp.ByteSpan.new(call, call + 4).to_range(
+            blood.lsp.LineIndex.build(closed), closed, .Utf16,
+        )
+        assert more[0].from_ranges[0] == expected
+        let edit = src.replace("y = make()", "y = 21u8")
+        let changed = lt_doc(uri.clone(), 2, edit)
+        lt_assert_clean_diags(lsp_backend_handle(mut be, .DidChange { doc: changed }), uri)
+        let .IncomingCalls { result: now, .. } = lsp_backend_handle(
+            mut be, .IncomingCalls { id: id.clone(), item: make, token: 7 },
+        ) else { assert false; return }
+        assert now.len() == 1
+        assert now[0].from_ranges == [want[0]]
+        let .OutgoingCalls { result: remaining, .. } = lsp_backend_handle(
+            mut be, .OutgoingCalls { id, item: main, token: 8 },
+        ) else { assert false; return }
+        assert remaining.len() == 1
+        assert remaining[0].from_ranges == [want[0]]
+    }
+}
+
 test "lsp type definition follows checked locals across unsaved edits (#1253)" {
     if std.os.target_os() > 1 { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {

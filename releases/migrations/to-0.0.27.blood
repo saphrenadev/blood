@@ -4,6 +4,9 @@
 // `.Note` entries because fields are not top-level items.
 //
 // Other wire/behavioral changes without a single-symbol rewrite (for UPGRADE.md):
+// - Hosts matching `blood.lsp.LspAction` must handle `TypeDefinition` (reply with
+//   `Definition`), `PrepareCallHierarchy`, `IncomingCalls`, and `OutgoingCalls`.
+//   The last three have matching `blood.lsp.LspReply` variants.
 // - Custom `crypto.Crypto` layers must implement `hkdf_sha256_extract`,
 //   `hkdf_sha256_expand_into`, and `aes256_ctr_xor_into`. Backends can fail
 //   with `crypto.Error.Unsupported` for operations they do not provide.

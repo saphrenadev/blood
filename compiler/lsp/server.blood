@@ -33,6 +33,9 @@ pub enum LspAction {
     Hover { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     Definition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     TypeDefinition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
+    PrepareCallHierarchy { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
+    IncomingCalls { id: RpcId, item: CallHierarchyItem, token: u64 },
+    OutgoingCalls { id: RpcId, item: CallHierarchyItem, token: u64 },
     DocumentSymbols { id: RpcId, doc: OpenDoc, token: u64 },
     WorkspaceSymbols { id: RpcId, query: str, docs: Vec<OpenDoc>, token: u64 },
 }
@@ -58,6 +61,9 @@ pub enum LspReply {
     Hover { id: RpcId, result: Option<Hover>, token: u64 },
     /// Both definition requests return a single location or null.
     Definition { id: RpcId, result: Option<Location>, token: u64 },
+    PrepareCallHierarchy { id: RpcId, result: Option<CallHierarchyItem>, token: u64 },
+    IncomingCalls { id: RpcId, result: Vec<CallHierarchyIncomingCall>, token: u64 },
+    OutgoingCalls { id: RpcId, result: Vec<CallHierarchyOutgoingCall>, token: u64 },
     DocumentSymbols { id: RpcId, result: Vec<DocumentSymbol>, token: u64 },
     WorkspaceSymbols { id: RpcId, result: Vec<SymbolInformation>, token: u64 },
 }
@@ -86,6 +92,9 @@ pub enum ServerPhase {
 priv enum PendingRequestKind {
     Hover,
     Definition,
+    PrepareCallHierarchy,
+    IncomingCalls,
+    OutgoingCalls,
     DocumentSymbols,
     WorkspaceSymbols,
 }
@@ -126,6 +135,7 @@ pub fn default_capabilities(enc: PositionEncoding) -> ServerCapabilities {
         hover_provider: true,
         definition_provider: true,
         type_definition_provider: true,
+        call_hierarchy_provider: true,
         document_symbol_provider: true,
         workspace_symbol_provider: true,
         folding_range_provider: true,
@@ -324,17 +334,24 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
         return send_event(encode_rpc_response(rpc_ok_null(id)))
     }
     if method == "textDocument/hover" || method == "textDocument/definition"
-        || method == "textDocument/typeDefinition" {
+        || method == "textDocument/typeDefinition" || method == "textDocument/prepareCallHierarchy" {
         let is_hover = method == "textDocument/hover"
         let .Ok(params) = try std.json.decode<TextDocumentPositionParams>(params_json) else {
             if is_hover {
                 return single_err_reply(id, ERR_INVALID_PARAMS, "invalid hover params")
+            }
+            if method == "textDocument/prepareCallHierarchy" {
+                return single_err_reply(id, ERR_INVALID_PARAMS, "invalid prepareCallHierarchy params")
             }
             return single_err_reply(id, ERR_INVALID_PARAMS, "invalid definition params")
         }
         let doc = s.docs.get_cloned(params.text_document.uri) ??
             return send_event(encode_rpc_response(rpc_ok_null(id)))
         let byte_offset = doc.index.position_to_offset(doc.text, params.position, s.encoding)
+        if method == "textDocument/prepareCallHierarchy" {
+            let token = record_in_flight(mut s.in_flight, mut s.next_token, id, .PrepareCallHierarchy)
+            return action_event(.PrepareCallHierarchy { id, doc, byte_offset, token })
+        }
         let kind: PendingRequestKind = if is_hover { .Hover } else { .Definition }
         let token = record_in_flight(mut s.in_flight, mut s.next_token, id, kind)
         if is_hover {
@@ -344,6 +361,17 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
             return action_event(LspAction.TypeDefinition { id, doc, byte_offset, token })
         }
         return action_event(LspAction.Definition { id, doc, byte_offset, token })
+    }
+    if method == "callHierarchy/incomingCalls" || method == "callHierarchy/outgoingCalls" {
+        let params = std.json.decode<CallHierarchyParams>(params_json) ??
+            return single_err_reply(id, ERR_INVALID_PARAMS, "invalid call hierarchy item")
+        let item = move params.item
+        if method == "callHierarchy/incomingCalls" {
+            let token = record_in_flight(mut s.in_flight, mut s.next_token, id, .IncomingCalls)
+            return action_event(.IncomingCalls { id, item, token })
+        }
+        let token = record_in_flight(mut s.in_flight, mut s.next_token, id, .OutgoingCalls)
+        return action_event(.OutgoingCalls { id, item, token })
     }
     if method == "textDocument/documentSymbol" {
         let params = std.json.decode<DocumentSymbolParams>(params_json) ??
@@ -769,6 +797,23 @@ priv fn server_apply(mut s: Server, move reply: LspReply) -> Vec<str> {
                 .Some(loc) => [encode_rpc_response(rpc_ok(id, std.json.encode<Location>(loc)))],
                 .None => [encode_rpc_response(rpc_ok_null(id))],
             }
+        },
+        .PrepareCallHierarchy { id, result, token } => {
+            if take_matching_in_flight(mut s.in_flight, id, .PrepareCallHierarchy, token) is .None {
+                return []
+            }
+            match move result {
+                .Some(item) => [encode_rpc_response(rpc_ok(id, std.json.encode<Vec<CallHierarchyItem>>([item])))],
+                .None => [encode_rpc_response(rpc_ok_null(id))],
+            }
+        },
+        .IncomingCalls { id, result, token } => {
+            if take_matching_in_flight(mut s.in_flight, id, .IncomingCalls, token) is .None { return [] }
+            [encode_rpc_response(rpc_ok(id, std.json.encode(result)))]
+        },
+        .OutgoingCalls { id, result, token } => {
+            if take_matching_in_flight(mut s.in_flight, id, .OutgoingCalls, token) is .None { return [] }
+            [encode_rpc_response(rpc_ok(id, std.json.encode(result)))]
         },
         LspReply.DocumentSymbols { id, result, token } => {
             if take_matching_in_flight(mut s.in_flight, id, .DocumentSymbols, token) is .None {

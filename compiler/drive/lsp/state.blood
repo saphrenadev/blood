@@ -128,6 +128,8 @@ priv struct LspBackend {
     priv nav_by_uri: Map<str, LspDocNav> = Map.new()
     /// Checked nominal types of local uses and their binding sites in open snapshots.
     priv type_nav_by_uri: Map<str, LspDocNav> = Map.new()
+    /// Direct calls keyed by (caller, callee) indices into this generation of `defs`.
+    priv call_sites: Map<K2EdgeKey, Vec<blood.lsp.ByteSpan>> = Map.new()
     priv defs: Vec<LspDefInfo> = []
     priv defs_by_path: Map<str, Vec<u64>> = Map.new()
     /// Non-empty per-definition expression-target maps (`expr_id -> def_index`), keyed by
