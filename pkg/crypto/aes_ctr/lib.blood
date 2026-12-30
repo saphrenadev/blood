@@ -1,0 +1,20 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+///
+/// AES-256-CTR for interoperability with formats that authenticate records separately.
+namespace crypto.aes_ctr
+
+/// Encrypts or decrypts `input` starting with the supplied big-endian 128-bit counter.
+/// Fails with `InvalidKeyLength` unless `key` has 32 bytes and `InvalidOutputLength` unless
+/// `out.len() == input.len()`. A backend without AES-256-CTR returns `Unsupported`.
+///
+/// CTR alone does not authenticate data. Verify the record's authentication tag before
+/// decrypting. Never use overlapping counter ranges for different messages under one key.
+@inline
+pub fn xor_into(
+    key: [u8],
+    counter: [u8; 16],
+    input: [u8],
+    mut out: [u8],
+) needs { crypto.Crypto } fails { crypto.Error } {
+    crypto.Crypto.aes256_ctr_xor_into(key, counter, input, mut out)?
+}

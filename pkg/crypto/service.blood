@@ -39,7 +39,7 @@ pub enum Error {
 ///
 /// Callers opt into a concrete implementation explicitly via `provide` (for example,
 /// `provide { crypto.Unaudited }`). Prefer the typed wrappers under `crypto.hmac`, `crypto.hkdf`,
-/// `crypto.pbkdf2`, `crypto.argon2`, `crypto.ed25519`, and `crypto.aes_gcm`.
+/// `crypto.pbkdf2`, `crypto.argon2`, `crypto.ed25519`, `crypto.aes_ctr`, and `crypto.aes_gcm`.
 pub shareable service Crypto {
     /// Computes the 32-byte RFC 2104 HMAC-SHA-256 tag of `data` under `key`.
     fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Error }
@@ -102,6 +102,16 @@ pub shareable service Crypto {
     /// encodings, `S < L`, and a non-identity prime-order public key; other backends should match
     /// RFC 8032 strictness (and document any difference on small-order or non-canonical inputs).
     fn ed25519_verify(public_key: [u8; 32], message: [u8], signature: [u8; 64]) -> bool
+
+    /// Applies AES-256-CTR starting at the supplied big-endian 128-bit counter block.
+    /// Requires a 32-byte key and equal input and output lengths. CTR provides no authentication.
+    /// Never reuse a counter block with the same key, including across separate calls.
+    fn aes256_ctr_xor_into(
+        key: [u8],
+        counter: [u8; 16],
+        input: [u8],
+        mut out: [u8],
+    ) fails { Error }
 
     /// Seals `plain` with NIST SP 800-38D AES-GCM and appends `ciphertext || 16-byte tag` to
     /// `out`.

@@ -39,7 +39,12 @@ BLAKE2) and low-level primitives that do not need backend swapping.
 | `crypto.pbkdf2` | `sha256`, `sha256_into` | RFC 8018 PBKDF2-HMAC-SHA-256 |
 | `crypto.argon2` | `Variant`, `Params`, `hash`, `hash_into` | RFC 9106 Argon2 (v0x13) |
 | `crypto.ed25519` | `SecretKey`, `PublicKey`, `Signature` | RFC 8032; `SecretKey` is linear |
+| `crypto.aes_ctr` | `xor_into` | AES-256-CTR with a 16-byte initial counter, supported by `crypto.openssl.Live` |
 | `crypto.aes_gcm` | `Key`, `Nonce` | AES-128/256-GCM (96-bit nonce, 128-bit tag) |
+
+Use CTR only for formats that provide authentication separately. Verify the record's tag before
+decrypting. Never reuse any counter block with the same key. `crypto.Unaudited` returns
+`crypto.Error.Unsupported` for CTR and leaves the output untouched.
 
 `ed25519.SecretKey` and `aes_gcm.Key` are `linear`, store key material in a heap-boxed
 `std.crypto.Secret<[u8; 32]>`, format as `"<REDACTED>"` via `std.Show`, and must be consumed with

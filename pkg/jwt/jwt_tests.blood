@@ -1490,6 +1490,9 @@ priv layer FailingCrypto: crypto.Crypto {
     fn ed25519_verify(_pk: [u8; 32], _msg: [u8], _sig: [u8; 64]) -> bool {
         false
     }
+    fn aes256_ctr_xor_into(_k: [u8], _c: [u8; 16], _in: [u8], mut _out: [u8]) fails { crypto.Error } {
+        fail crypto.Error.Unsupported
+    }
     fn aes_gcm_seal_into(_k: [u8], _n: [u8; 12], _a: [u8], _p: [u8], mut _o: Vec<u8>) fails { crypto.Error } {
         fail crypto.Error.Unsupported
     }

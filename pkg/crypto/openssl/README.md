@@ -55,7 +55,8 @@ provide { crypto.openssl.Sys, crypto.openssl.Live } {
   initialized OpenSSL, that earlier initialization stands).
 - **Per-`provide` isolation:** each `provide` scope allocates its own `OSSL_LIB_CTX` (without
   calling `OSSL_LIB_CTX_load_config`), loads only the `default` provider, and pre-fetches `HMAC`,
-  `HKDF`, `PBKDF2`, `AES-128-GCM`, and `AES-256-GCM`. If context creation fails, `Live` does not trap;
+  `HKDF`, `PBKDF2`, `AES-256-CTR`, `AES-128-GCM`, and `AES-256-GCM`. If context creation fails,
+  `Live` does not trap and
   every OpenSSL-backed operation fails closed after input validation (`crypto.Error.Backend`, or
   `false` for `ed25519_verify`).
 - **Concurrency and teardown:** `Live` holds the immutable, thread-safe context handle in an
@@ -78,6 +79,7 @@ provide { crypto.openssl.Sys, crypto.openssl.Live } {
 | `pbkdf2_sha256_into` | `EVP_KDF` (`PBKDF2`) | `PKCS5 = 1`; pass, salt, out `<= INT_MAX` |
 | `argon2_hash_into` | None | Always fails `crypto.Error.Unsupported` |
 | `ed25519_{public_key,sign,verify}` | `EVP_PKEY` / `EVP_Digest*` | See strictness table below |
+| `aes256_ctr_xor_into` | `EVP_CIPHER` (AES-256-CTR) | 32-byte key, big-endian 128-bit counter, equal input and output lengths, no authentication |
 | `aes_gcm_{seal,open}_into` | `EVP_CIPHER` (AES-GCM) | 12 B nonce, 16 B tag, `<= 1 GiB` chunks |
 
 - **Argon2:** `argon2_hash_into` (and therefore `crypto.argon2.hash_into`, plus

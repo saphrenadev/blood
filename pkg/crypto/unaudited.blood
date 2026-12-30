@@ -114,6 +114,16 @@ pub layer Unaudited: Crypto {
         std.crypto.ed25519_verify_bytes(public_key, message, signature) is .Valid
     }
 
+    // std.crypto only exposes AES-GCM. Its internal inc32 counter is not general CTR.
+    fn aes256_ctr_xor_into(
+        _key: [u8],
+        _counter: [u8; 16],
+        _input: [u8],
+        mut _out: [u8],
+    ) fails { Error } {
+        fail Error.Unsupported
+    }
+
     fn aes_gcm_seal_into(
         key: [u8],
         nonce: [u8; 12],

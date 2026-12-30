@@ -477,6 +477,56 @@ test "ed25519 rejects S >= L, non-canonical R, and cofactored-only signatures" {
 }
 
 @target(os: "linux")
+test "aes ctr matches NIST SP 800-38A F.5.5 and F.5.6 including partial blocks" {
+    let key = hex_32("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")?
+    let counter: [u8; 16] = [0u8; 16]
+    assert std.enc.hex_decode("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", mut counter)? == 16
+    let plain = hex_vec([
+        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
+        "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+    ])?
+    let cipher = hex_vec([
+        "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5",
+        "2b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6",
+    ])?
+    provide { Sys, Live } {
+        for n in 0u64..=64 {
+            let out: [u8; 66] = [0xa5u8; 66]
+            crypto.aes_ctr.xor_into(key, counter, plain.view_of()[0..n], mut out[1..n + 1])?
+            assert out[1..n + 1] == cipher.view_of()[0..n]
+            assert out[0] == 0xa5u8
+            assert out[n + 1] == 0xa5u8
+            crypto.aes_ctr.xor_into(key, counter, cipher.view_of()[0..n], mut out[1..n + 1])?
+            assert out[1..n + 1] == plain.view_of()[0..n]
+        }
+    }
+}
+
+@target(os: "linux")
+test "aes ctr carries beyond 32 bits and checks lengths before writing" {
+    let key: [u8; 32] = [0u8; 32]
+    let counter: [u8; 16] = [0u8; 16]
+    let next: [u8; 16] = [0u8; 16]
+    for i in 12u64..16 { counter[i] = 0xffu8 }
+    next[11] = 1u8
+    let input: [u8; 32] = [0u8; 32]
+    let out: [u8; 32] = [0xa5u8; 32]
+    provide { Sys, Live } {
+        let bad_key = try crypto.aes_ctr.xor_into(key[0..16], counter, input, mut out)
+        assert bad_key is .Err(crypto.Error.InvalidKeyLength)
+        let short = try crypto.aes_ctr.xor_into(key, counter, input, mut out[0..31])
+        assert short is .Err(crypto.Error.InvalidOutputLength)
+        let long = try crypto.aes_ctr.xor_into(key, counter, input[0..31], mut out)
+        assert long is .Err(crypto.Error.InvalidOutputLength)
+        assert out == [0xa5u8; 32]
+        crypto.aes_ctr.xor_into(key, counter, input, mut out)?
+        let second: [u8; 16] = [0u8; 16]
+        crypto.aes_ctr.xor_into(key, next, input[16..32], mut second)?
+        assert out[16..32] == second
+    }
+}
+
+@target(os: "linux")
 test "aes_gcm matches NIST SP 800-38D vectors and cross-checks Unaudited" {
     let nonce = crypto.aes_gcm.Nonce.new(hex_12("cafebabefacedbaddecaf888")?)
     let z_nonce = crypto.aes_gcm.Nonce.new([0u8; 12])

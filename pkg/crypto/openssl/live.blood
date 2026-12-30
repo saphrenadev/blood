@@ -329,6 +329,21 @@ pub layer Live: crypto.Crypto needs { Sys } {
         Sys.ed25519_verify(h, public_key, message, signature) == 1
     }
 
+    fn aes256_ctr_xor_into(
+        key: [u8],
+        counter: [u8; 16],
+        input: [u8],
+        mut out: [u8],
+    ) fails { crypto.Error } {
+        if key.len() != std.crypto.AES256_KEY_LEN { fail crypto.Error.InvalidKeyLength }
+        if out.len() != input.len() { fail crypto.Error.InvalidOutputLength }
+        let h = require_ctx(ctx)?
+        if Sys.aes256_ctr_xor(h, key, counter, input, mut out) != STATUS_OK {
+            std.mem.volatile_zero(mut out)
+            fail crypto.Error.Backend
+        }
+    }
+
     fn aes_gcm_seal_into(
         key: [u8],
         nonce: [u8; 12],

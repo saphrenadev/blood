@@ -4,8 +4,9 @@
 // `.Note` entries because fields are not top-level items.
 //
 // Other wire/behavioral changes without a single-symbol rewrite (for UPGRADE.md):
-// - Custom `crypto.Crypto` layers must implement `hkdf_sha256_extract` and
-//   `hkdf_sha256_expand_into`. Backends without HKDF can fail with `crypto.Error.Unsupported`.
+// - Custom `crypto.Crypto` layers must implement `hkdf_sha256_extract`,
+//   `hkdf_sha256_expand_into`, and `aes256_ctr_xor_into`. Backends can fail
+//   with `crypto.Error.Unsupported` for operations they do not provide.
 // - Custom `std.tasks.Tasks.fork` layer implementations can no longer forward
 //   `job` to a non-inlined custom helper (rejected during fork verification,
 //   including when called via raw `Tasks.fork`). Wrapping layers should

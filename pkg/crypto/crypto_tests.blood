@@ -2,7 +2,7 @@
 /// APIs will change.
 ///
 /// Tests for `crypto.Crypto`, `crypto.Unaudited`, `crypto.Error`, and the `hmac`, `hkdf`, `pbkdf2`,
-/// `argon2`, `ed25519`, and `aes_gcm` sub-namespaces.
+/// `argon2`, `ed25519`, `aes_ctr`, and `aes_gcm` sub-namespaces.
 namespace crypto
 
 priv fn join_hex(parts: [str]) -> str {
@@ -107,6 +107,10 @@ priv layer StubCrypto: Crypto {
         false
     }
 
+    fn aes256_ctr_xor_into(_k: [u8], _c: [u8; 16], _in: [u8], mut _out: [u8]) fails { Error } {
+        fail Error.Backend
+    }
+
     fn aes_gcm_seal_into(
         _key: [u8],
         _nonce: [u8; 12],
@@ -159,6 +163,21 @@ test "hmac sha256, sha384, and sha512 match RFC 4231 and std.crypto" {
         let k_long: [u8; 131] = [0xaau8; 131]
         assert crypto.hmac.sha256(k_long, b"")? == std.crypto.hmac_sha256(k_long, b"")
     }
+}
+
+test "aes ctr reports the chosen provider's failure without falling back" {
+    let key: [u8; 32] = [0u8; 32]
+    let counter: [u8; 16] = [0u8; 16]
+    let out: [u8; 1] = [0xa5u8]
+    provide { StubCrypto } {
+        let result = try crypto.aes_ctr.xor_into(key, counter, b"x", mut out)
+        assert result is .Err(Error.Backend)
+    }
+    provide { Unaudited } {
+        let result = try crypto.aes_ctr.xor_into(key, counter, b"x", mut out)
+        assert result is .Err(Error.Unsupported)
+    }
+    assert out[0] == 0xa5u8
 }
 
 test "hkdf sha256 follows the chosen provider for both stages" {

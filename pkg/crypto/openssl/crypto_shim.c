@@ -49,11 +49,11 @@
 #define BC_AES256_KEY_LEN 32u
 #define BC_AES_GCM_NONCE_LEN 12u
 #define BC_AES_GCM_TAG_LEN 16u
-#define BC_GCM_CHUNK_MAX ((size_t)1u << 30)
+#define BC_CIPHER_CHUNK_MAX ((size_t)1u << 30)
 
 _Static_assert(sizeof(unsigned int) >= sizeof(uint32_t), "unsigned int must hold uint32_t");
 _Static_assert(INT_MAX == 2147483647, "crypto.openssl expects 32-bit INT_MAX");
-_Static_assert(BC_GCM_CHUNK_MAX <= (size_t)INT_MAX, "GCM chunk must fit in int");
+_Static_assert(BC_CIPHER_CHUNK_MAX <= (size_t)INT_MAX, "cipher chunk must fit in int");
 
 static const uint8_t EMPTY = 0;
 
@@ -63,6 +63,7 @@ typedef struct blood_crypto_ctx {
     EVP_MAC *hmac;
     EVP_KDF *hkdf;
     EVP_KDF *pbkdf2;
+    EVP_CIPHER *aes_256_ctr;
     EVP_CIPHER *aes_128_gcm;
     EVP_CIPHER *aes_256_gcm;
 } blood_crypto_ctx;
@@ -83,6 +84,7 @@ static void destroy_ctx(blood_crypto_ctx *ctx) {
     if (ctx == NULL) return;
     EVP_CIPHER_free(ctx->aes_256_gcm);
     EVP_CIPHER_free(ctx->aes_128_gcm);
+    EVP_CIPHER_free(ctx->aes_256_ctr);
     EVP_KDF_free(ctx->pbkdf2);
     EVP_KDF_free(ctx->hkdf);
     EVP_MAC_free(ctx->hmac);
@@ -113,12 +115,12 @@ static int gcm_init(EVP_CIPHER_CTX *cctx, const EVP_CIPHER *cipher, int encrypt,
     return ok == 1;
 }
 
-static int gcm_update_chunked(EVP_CIPHER_CTX *cctx, int encrypt,
-                              uint8_t *out, const uint8_t *in, size_t len) {
+static int cipher_update_chunked(EVP_CIPHER_CTX *cctx, int encrypt,
+                                 uint8_t *out, const uint8_t *in, size_t len) {
     size_t off = 0;
     while (off < len) {
         size_t rem = len - off;
-        int chunk = (int)(rem > BC_GCM_CHUNK_MAX ? BC_GCM_CHUNK_MAX : rem);
+        int chunk = (int)(rem > BC_CIPHER_CHUNK_MAX ? BC_CIPHER_CHUNK_MAX : rem);
         int step = 0;
         uint8_t *dst = (out == NULL) ? NULL : (out + off);
         int ok = encrypt ? EVP_EncryptUpdate(cctx, dst, &step, in + off, chunk)
@@ -146,10 +148,11 @@ blood_crypto_ctx *blood_crypto_ctx_new(void) {
     ctx->hmac = EVP_MAC_fetch(ctx->libctx, "HMAC", NULL);
     ctx->hkdf = EVP_KDF_fetch(ctx->libctx, "HKDF", NULL);
     ctx->pbkdf2 = EVP_KDF_fetch(ctx->libctx, "PBKDF2", NULL);
+    ctx->aes_256_ctr = EVP_CIPHER_fetch(ctx->libctx, "AES-256-CTR", NULL);
     ctx->aes_128_gcm = EVP_CIPHER_fetch(ctx->libctx, "AES-128-GCM", NULL);
     ctx->aes_256_gcm = EVP_CIPHER_fetch(ctx->libctx, "AES-256-GCM", NULL);
     if (ctx->hmac == NULL || ctx->hkdf == NULL || ctx->pbkdf2 == NULL ||
-        ctx->aes_128_gcm == NULL || ctx->aes_256_gcm == NULL) goto fail;
+        ctx->aes_256_ctr == NULL || ctx->aes_128_gcm == NULL || ctx->aes_256_gcm == NULL) goto fail;
     finish_thread(ctx->libctx);
     return ctx;
 
@@ -391,6 +394,36 @@ done:
     return ok;
 }
 
+int32_t blood_crypto_aes256_ctr_xor(
+    const blood_crypto_ctx *ctx,
+    const uint8_t *key, size_t key_len,
+    const uint8_t *counter, size_t counter_len,
+    const uint8_t *input, size_t input_len,
+    uint8_t *out, size_t out_len
+) {
+    if (ctx == NULL || ctx->libctx == NULL) return BC_ERR_BACKEND;
+    ERR_clear_error();
+    if (key == NULL || key_len != BC_AES256_KEY_LEN || counter == NULL || counter_len != 16u ||
+        !valid_buf(input, input_len) || !valid_buf(out, out_len) || input_len != out_len) {
+        finish_thread(ctx->libctx);
+        return BC_ERR_BACKEND;
+    }
+
+    EVP_CIPHER_CTX *cctx = EVP_CIPHER_CTX_new();
+    uint8_t final_buf[EVP_MAX_BLOCK_LENGTH] = {0};
+    int final_len = 0;
+    /* CTR uses the same operation in both directions and emits exactly one byte per input byte. */
+    int ok = cctx != NULL &&
+             EVP_EncryptInit_ex2(cctx, ctx->aes_256_ctr, key, counter, NULL) == 1 &&
+             cipher_update_chunked(cctx, 1, out, input, input_len) &&
+             EVP_EncryptFinal_ex(cctx, final_buf, &final_len) == 1 && final_len == 0;
+    if (!ok) cleanse_opt(out, out_len);
+    OPENSSL_cleanse(final_buf, sizeof(final_buf));
+    EVP_CIPHER_CTX_free(cctx);
+    finish_thread(ctx->libctx);
+    return ok ? BC_OK : BC_ERR_BACKEND;
+}
+
 int32_t blood_crypto_aes_gcm_seal(
     const blood_crypto_ctx *ctx,
     const uint8_t *key, size_t key_len,
@@ -414,8 +447,8 @@ int32_t blood_crypto_aes_gcm_seal(
     }
     cctx = EVP_CIPHER_CTX_new();
     if (cctx == NULL || !gcm_init(cctx, cipher, 1, key, nonce)) goto done;
-    if (!gcm_update_chunked(cctx, 1, NULL, aad, aad_len) ||
-        !gcm_update_chunked(cctx, 1, out, plain, plain_len)) goto done;
+    if (!cipher_update_chunked(cctx, 1, NULL, aad, aad_len) ||
+        !cipher_update_chunked(cctx, 1, out, plain, plain_len)) goto done;
     int final_len = 0;
     if (EVP_EncryptFinal_ex(cctx, final_buf, &final_len) != 1 || final_len != 0) goto done;
     if (EVP_CIPHER_CTX_ctrl(cctx, EVP_CTRL_GCM_GET_TAG, (int)BC_AES_GCM_TAG_LEN,
@@ -460,8 +493,8 @@ int32_t blood_crypto_aes_gcm_open(
 
     cctx = EVP_CIPHER_CTX_new();
     if (cctx == NULL || !gcm_init(cctx, cipher, 0, key, nonce)) goto done;
-    if (!gcm_update_chunked(cctx, 0, NULL, aad, aad_len) ||
-        !gcm_update_chunked(cctx, 0, out_pt, ct, ct_len)) goto done;
+    if (!cipher_update_chunked(cctx, 0, NULL, aad, aad_len) ||
+        !cipher_update_chunked(cctx, 0, out_pt, ct, ct_len)) goto done;
     if (EVP_CIPHER_CTX_ctrl(cctx, EVP_CTRL_GCM_SET_TAG, (int)BC_AES_GCM_TAG_LEN, tag_buf) != 1)
         goto done;
     int final_len = 0;

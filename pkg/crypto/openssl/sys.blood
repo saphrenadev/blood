@@ -91,6 +91,14 @@ pub shareable extern service Sys {
         signature: [u8],
     ) -> i32 = "blood_crypto_ed25519_verify"
 
+    priv fn aes256_ctr_xor(
+        ctx: Context,
+        key: [u8],
+        counter: [u8],
+        input: [u8],
+        mut out: [u8],
+    ) -> i32 = "blood_crypto_aes256_ctr_xor"
+
     priv fn aes_gcm_seal(
         ctx: Context,
         key: [u8],

@@ -27,6 +27,7 @@ Package {
             "blood_crypto_ed25519_public_key",
             "blood_crypto_ed25519_sign",
             "blood_crypto_ed25519_verify",
+            "blood_crypto_aes256_ctr_xor",
             "blood_crypto_aes_gcm_seal",
             "blood_crypto_aes_gcm_open",
         ]
