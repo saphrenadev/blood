@@ -761,7 +761,7 @@ test "node edit insert_parent_divider_if_fits guards fragmented interior parent 
 
         // Remove slot 1 (not at content start) to create a nonzero freeblock head on root.
         let t_rm = fetch(mut db.session.pager, root, .Current, .Seek)?
-        assert plan_node(page_view(db.session.pager, t_rm)?, root, g, spec, n0, .Remove(1), [], mut out)?
+        assert plan_node(page_view(db.session.pager, t_rm)?, root, g, spec, n0, .Remove(1), [], .Kept, mut out)?
         let w = writable(mut db.session.pager, permit_page(db.session.pager, root, .Existing)?)?
         patch_page(mut db.session.pager, move w, .Program(out.ops.view_of(), out.bytes.view_of()))?
 

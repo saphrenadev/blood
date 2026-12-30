@@ -462,7 +462,7 @@ priv fn insert_parent_divider_if_fits(mut p: Pager, spec: TreeSpec, parent: Page
             if be32(bytes, old_off)? != left.raw { fail Error.Corrupt }
             old_off
         }
-        if !plan_node(bytes, parent, g, spec, n, .Insert(slot), divider, mut out)? { return .None }
+        if !plan_node(bytes, parent, g, spec, n, .Insert(slot), divider, .Kept, mut out)? { return .None }
         off
     }
     let src = out.bytes.len().to_u32()
