@@ -1,0 +1,90 @@
+name: Sync upstream Blood issues
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply changes to the fork (leave unchecked to preview)
+        type: boolean
+        default: false
+
+permissions:
+  issues: write
+
+concurrency:
+  group: sync-upstream-issues
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'shardmods/blood' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          APPLY: ${{ inputs.apply }}
+        with:
+          script: |
+            const api = github.rest.issues
+            const fork = context.repo
+            const apply = process.env.APPLY === 'true'
+            const list = params => github.paginate(api.listForRepo, { ...params, state: 'all', per_page: 100 })
+            const upstream = await list({ owner: 'anomalyco', repo: 'blood', creator: fork.owner })
+            const reports = new Map()
+            for (const i of upstream) {
+              if (i.pull_request || i.user?.login !== fork.owner) continue
+              reports.set(`<!-- mirror:anomalyco/blood#${i.number} id=${i.id} -->`, i)
+            }
+
+            // Validate the full mapping before writing. A missing report never implies closure.
+            const mirrors = new Map()
+            const has = (i, label) => i.labels.some(l => l.name === label)
+            for (const i of await list(fork)) {
+              if (i.pull_request || ![fork.owner, 'github-actions[bot]'].includes(i.user?.login)) continue
+              const key = (i.body || '').split(/\r?\n/, 1)[0]
+              if (!key.startsWith('<!-- mirror:anomalyco/blood#') && !has(i, 'upstream')) continue
+              if (!reports.has(key) || mirrors.has(key)) throw Error(`Check the mirror marker on fork #${i.number}`)
+              mirrors.set(key, i)
+            }
+
+            let changes = 0
+            for (const [key, source] of reports) {
+              const local = mirrors.get(key)
+              const write = async (method, data) => {
+                const detail = data.state || data.name || data.labels.join(', ')
+                core.info(`Upstream #${source.number} -> ${method} ${local ? '#' + local.number : ''} ${detail}`)
+                changes++
+                if (apply) await api[method]({ ...fork, ...data })
+              }
+              if (!local) {
+                if (source.state === 'open') await write('create', {
+                  title: source.title,
+                  body: `${key}\n\n[Original report and discussion](${source.html_url})`,
+                  labels: ['upstream', ...['bug', 'enhancement'].filter(l => has(source, l))]
+                })
+                continue
+              }
+
+              const issue_number = local.number
+              const closed = source.state === 'closed'
+              const completed = closed && source.state_reason === 'completed'
+              // Set regression-passed only after testing upstream without the fork patch.
+              const patched = has(local, 'patched')
+              const passed = has(local, 'regression-passed')
+              const flags = {
+                'needs-regression': patched && completed && !passed,
+                'review-patch': patched && completed && passed,
+                'regression-passed': patched && completed && passed
+              }
+              for (const [name, wanted] of Object.entries(flags)) {
+                if (wanted === has(local, name)) continue
+                if (wanted) await write('addLabels', { issue_number, labels: [name] })
+                else await write('removeLabel', { issue_number, name })
+              }
+              if (local.state !== source.state) await write('update', {
+                issue_number, state: source.state,
+                state_reason: !closed ? 'reopened' : source.state_reason === 'duplicate' ? 'not_planned' : source.state_reason
+              })
+            }
+            core.info(`${mirrors.size} mirrors, ${reports.size} upstream reports, ${changes} ${apply ? 'writes' : 'planned writes'}`)
