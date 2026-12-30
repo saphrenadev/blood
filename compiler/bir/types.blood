@@ -906,6 +906,8 @@ pub struct BirFunction {
     signal_safe: bool = false,
     /// `DefFn.target_features`: CPU feature bits (`TARGET_FEATURE_WORDS`, `0` when absent).
     target_features: u16 = 0u16,
+    /// Clear the native frame and caller-saved registers on return.
+    scrub: bool = false,
     /// Typed fork-cleanup protocol role; kept trailing so `counted` stays field 0.
     pub fork_role: ForkRole = ForkRole.Ordinary,
 }

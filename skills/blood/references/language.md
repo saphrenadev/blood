@@ -433,6 +433,19 @@ Slices allocated inside `provide { std.mem.Arena } { .. }` (such as `std.slice.n
 `push_u64`, `to_str`, `to_str_range`, `into_vec`, `from_vec` (`Bytes.from_vec(move v)`), `view_span`, `view_range`, `consume`;
 decode non-UTF-8 byte slices with `std.text.from_utf8_lossy(bytes)`.
 
+## Experimental native frame wiping
+
+Put `@scrub` before a function to request frame and caller-saved register clearing on
+normal and failure returns. The LLVM backend keeps the function out of line. Use
+`--opt` 1, 2 or 3 on x86-64 or arm64 Unix. Windows and WebAssembly targets reject
+the attribute. Do not combine it with `@inline`, `@cold` or `@intrinsic`.
+
+Mark each non-inlined callee that handles sensitive data separately. Keep explicit
+buffer wipes. The wrapper cannot clear heap allocations, caller-owned arguments,
+results or every kind of register state. Traps skip cleanup. The VM does not emit
+native wrappers. On ELF, prefer eager linking (`-z now`) to avoid lazy resolution
+saving arguments on the stack. Use an isolated store for this experimental compiler.
+
 ## Numbers, operators, lengths
 
 `/` truncates toward zero and `%` takes the left operand's sign. `+ - *`, unary `-`,

@@ -1,6 +1,6 @@
 namespace blood.query;
 
-priv const CLOSE_CACHE_VERSION: u32 = 13
+priv const CLOSE_CACHE_VERSION: u32 = 14
 priv const CLOSE_BUCKETS: u64 = 64u64
 priv const CLOSE_PAR_BUCKETS_MIN: u64 = 4u64
 priv const CLOSE_PAR_UNITS_MIN: u64 = 64u64
@@ -929,7 +929,7 @@ priv fn close_unpack_bir_scalar(
 }
 
 /// Two-bit `ParamConvention` decode table inverting `compiler.convention_tag`
-/// (`CLOSE_CACHE_VERSION` 13). Keep `CLOSE_PARAM_CONVENTIONS.len() <= 4` so tags fit in the low
+/// (`CLOSE_CACHE_VERSION` 14). Keep `CLOSE_PARAM_CONVENTIONS.len() <= 4` so tags fit in the low
 /// 2 bits of `(ty << 2) | conv`. `close_pack_fn_params` delegates tag values to
 /// `compiler.convention_tag` inside an exhaustive match, and `snapshot_wire_tests.blood` checks
 /// `ParamConvention`'s declared variant list, length, and tag parity against this table.

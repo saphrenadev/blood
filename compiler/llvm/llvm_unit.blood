@@ -91,6 +91,7 @@ priv fn self_stub_fn(f: BirFunction) -> BirFunction {
         always_inline: f.always_inline,
         inline_hint: f.inline_hint,
         inline_never: f.inline_never,
+        scrub: f.scrub,
         cold: f.cold,
         budget: Option.None,
         overflow: f.overflow,
@@ -168,6 +169,7 @@ pub fn emit_fn_unit_in_shard(move input: UnitInput, mut shard_md: ShardMetadata,
 priv fn unit_fn_head(f: BirFunction) -> BirFunction {
     BirFunction {
         def: f.def, always_inline: f.always_inline, inline_hint: f.inline_hint, inline_never: f.inline_never, cold: f.cold,
+        scrub: f.scrub,
         budget: Option.None, overflow: f.overflow, params: Vec.new(), return_type: f.return_type,
         slots: Vec.new(), reg_types: Vec.new(), blocks: Vec.new(), uses_arena: f.uses_arena,
         fails: f.fails.clone(), wired: Vec.new(), needs: Vec.new(), call_caps: Vec.new(),

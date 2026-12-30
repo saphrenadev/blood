@@ -319,7 +319,8 @@ priv fn layer_op_state(
     let always_inline = func.always_inline
     let inline_hint = func.inline_hint
     let cold = func.cold
-    let inline_never = func.inline_never
+    let inline_never = func.inline_never || func.scrub
+    let scrub = func.scrub
     let target_features = func.target_features
     let fn_budget = func.budget
     let actual: blood.Sig = sig_single_in_mut(op_ctx.d, mut op_ctx.sigs, Option.Some(move func))?
@@ -341,6 +342,7 @@ priv fn layer_op_state(
     s.b.g.header.inline_hint = inline_hint
     s.b.g.header.cold = cold
     s.b.g.header.inline_never = inline_never
+    s.b.g.header.scrub = scrub
     s.b.g.header.target_features = target_features
     s.b.g.header.needs = layer_needs.clone()
     s.b.g.header.budget = fn_budget

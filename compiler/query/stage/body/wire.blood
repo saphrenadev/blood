@@ -77,6 +77,7 @@ pub fn body_unit_cfg(move cfg: blood.cfg.Cfg, has_cl: bool) -> blood.cfg.Cfg {
     let header = blood.cfg.FnHeader {
         hash: h.hash, param_count: h.param_count, overflow: h.overflow, cold: h.cold,
         always_inline: h.always_inline, inline_hint: h.inline_hint, inline_never: h.inline_never,
+        scrub: h.scrub,
         target_features: h.target_features, fork_role: h.fork_role,
     }
     blood.cfg.Cfg { header, entry: blood.Ordinal.of(0) }
