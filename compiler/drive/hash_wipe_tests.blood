@@ -596,6 +596,11 @@ test "blake3 keyed 4-chunk and collapse paths keep homing and retain wipes at -O
         assert !hash_wipe_calls(raw_ft, r"std.hash.mix_partial_x4$")
         assert hash_wipe_call_count(raw_ft, r"std.hash.blake3_wipe_x4$") == 2
 
+        let .Some(raw_parent) = hash_wipe_find_fn(raw_ir, r"std.hash.parent_cv$")
+            else { assert false; return }
+        assert std.text.count(raw_parent, "alloca [8 x i32]") == 0
+        assert hash_wipe_call_count(raw_parent, r"std.hash.blake3_wipe_words16_if_keyed$") == 1
+
         let .Some(raw_po4) = hash_wipe_find_fn(raw_ir, r"std.hash.partial_4chunk_output_into$")
             else { assert false; return }
         assert std.text.count(raw_po4, "sret([16 x i32])") == 0
