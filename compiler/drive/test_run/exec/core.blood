@@ -60,6 +60,7 @@ struct K2SlowTest {
 }
 
 struct K2Receipt {
+    rename: Option<K2Rename> = .None
     scope: K2Scope = .Workspace
     head: str = ""
     generation: u64 = 0

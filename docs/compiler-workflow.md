@@ -55,6 +55,27 @@ blood load --stage-only .
 - **Numbers need context.** Give the compiler version and the machine with every measurement.
 - **Something annoyed you?** File a GitHub issue labelled `pain` before you work around it.
 
+## Format source
+
+Run `blood fmt --check src` to list pending edits or `blood fmt src` to write them.
+The [formatter](formatter.md) also handles unsaved documents and ranges in the language server.
+
+## Track a renamed test
+
+Save the previous `blood --json test` receipt. After editing the test name, use the same
+store and run the following before advancing its head with `blood check`. Replace
+`$head` with the previous receipt's `head` and `7:2` with the old choice's `id`.
+
+```sh
+blood --json test --rename-test "$head/7:2=demo.welcome"
+```
+
+The `rename` object maps `old_name` and `old_id` to `new_name` and `new_id`.
+The old test must be gone and its replacement must be new in the same package.
+A stale head or occupied destination refuses the request. The mapping describes
+the checkout relative to the stored head. Repeating it while that head is current
+is valid. Normal cache checks still decide which tests run.
+
 ## Debug a test
 
 - `blood test --trace NAME` runs one test case in the interpreter and prints its last 256 events, plus the

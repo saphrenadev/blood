@@ -8317,3 +8317,23 @@ test "K2 checkout treats explicit Batch { marks: [.Test] } files as test suites 
         assert empty_all.choices[0].name == "pkg_b.calls_helper"
     }
 }
+
+test "explicit rename requires a retired workspace test and a free destination in the same package" {
+    let old = kp_root(2, "demo.greets", "main.blood", .Plain)
+    let new = kp_root(4, "demo.welcome", "main.blood", .Plain)
+    let before = [old.clone()]
+    let after = [new.clone()]
+    let both = [old.clone(), new.clone()]
+    let source = k2_rename_validate(before, old.id, new.name)?
+    let mapping = k2_rename_destination(source, after)?
+    assert mapping.old_id == k2_def_id_text(old.id) && mapping.new_id == k2_def_id_text(new.id)
+    assert mapping.old_name == old.name && mapping.new_name == new.name
+    assert (try k2_rename_validate(before, new.id, new.name)).is_err()
+    assert (try k2_rename_validate(both, old.id, new.name)).is_err()
+    assert (try k2_rename_destination(source, both)).is_err()
+    after[0].pkg = "other"
+    assert (try k2_rename_destination(source, after)).is_err()
+    after[0].pkg = old.pkg.clone()
+    after[0].kind = .Definition
+    assert (try k2_rename_destination(source, after)).is_err()
+}

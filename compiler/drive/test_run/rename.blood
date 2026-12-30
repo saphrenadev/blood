@@ -1,0 +1,59 @@
+namespace blood.drive;
+
+/// History evidence only. Neither test selection nor verdict reuse consumes this row.
+@derive(std.Json)
+priv struct K2Rename {
+    old_name: str
+    old_id: str
+    new_name: str
+    new_id: str
+}
+
+priv struct K2RenameSource {
+    old: K2TestRoot
+    destination: str
+}
+
+priv fn k2_rename_source(mut owner: blood.store_v2.Session, q: blood.query.QueryRequest, arg: str)
+    -> K2RenameSource needs { std.sys.Fs } fails { HostRefusal }
+{
+    let bad = HostRefusal { text: "--rename-test expects HEAD/ID=NEW_NAME from a previous JSON test receipt" }
+    let pin = std.text.split_once(arg, "/") ?? fail bad
+    let pair = std.text.split_once(pin.after, "=") ?? fail bad
+    let id = test_run_log_parse_def_id(pair.before) ?? fail bad
+    if pair.after == "" { fail bad }
+    if !test_run_log_fence_matches_head(owner.owner(), pin.before) {
+        fail HostRefusal { text: "--rename-test source head is stale" }
+    }
+    let decls = k2_prior_decls(owner, q.cache_dir, q) ?? fail HostRefusal { text: "--rename-test requires the previous declaration catalog" }
+    let roots = k2_roots(mut owner, decls, .Default)?
+    k2_rename_validate(roots.view_of(), id, pair.after)?
+}
+
+priv fn k2_rename_validate(roots: [K2TestRoot], id: blood_core.DefId, destination: str)
+    -> K2RenameSource fails { HostRefusal }
+{
+    let old: Option<K2TestRoot> = .None
+    for root in roots {
+        if root.dependency { continue }
+        if root.name == destination { fail HostRefusal { text: "--rename-test destination already occupied" } }
+        if root.id == id && root.kind is .Plain { old = .Some(root.clone()) }
+    }
+    let .Some(source) = old else { fail HostRefusal { text: "--rename-test source is not a workspace test" } }
+    K2RenameSource { old: source, destination: destination.clone() }
+}
+
+priv fn k2_rename_destination(source: K2RenameSource, roots: [K2TestRoot]) -> K2Rename fails { HostRefusal } {
+    let found: Option<K2Rename> = .None
+    for root in roots {
+        if root.dependency || root.pkg != source.old.pkg { continue }
+        if root.name == source.old.name { fail HostRefusal { text: "--rename-test source still exists" } }
+        if root.name != source.destination || !(root.kind is .Plain) { continue }
+        if found is .Some(_) { fail HostRefusal { text: "--rename-test destination is ambiguous" } }
+        found = .Some(K2Rename {
+            old_name: source.old.name.clone(), old_id: k2_def_id_text(source.old.id),
+            new_name: root.name.clone(), new_id: k2_def_id_text(root.id),
+        })
+    }
+    found ?? fail HostRefusal { text: "--rename-test destination must be a test in the same package" }
+}

@@ -4,6 +4,9 @@ namespace blood.drive;
 
 fn k2_test_request(inv: CliInvocation) -> TestRequest needs { std.os.Libc } fails { HostRefusal } {
     let .Test { req } = inv.cmd else { fail HostRefusal { text: "expected a test request" } }
+    if req.rename_test != "" && (!(inv.format is .Json) || inv.read_only_store) {
+        fail HostRefusal { text: "--rename-test requires --json and a writable store" }
+    }
     if inv.branch_explicit { fail HostRefusal { text: "--store-branch requires a stored test snapshot; K2 tests a captured checkout" } }
     if !(blood.drive_core.VerifyMode.from_env() is .Remember) {
         fail HostRefusal { text: "K2 cannot file or lift cross-route contradictions for BLOOD_VERIFY" }
@@ -979,6 +982,9 @@ priv fn k2_test_checkout_once(
     }
     let open_anchor = owner.anchor()
     observed_anchor = .Some(open_anchor)
+    let rename_source: Option<K2RenameSource> = if req.rename_test != "" {
+        .Some(k2_rename_source(mut owner, q, req.rename_test)?)
+    } else { .None }
     // A cold-staged head (`k2-staged-checkout` without `BranchGreen`) accelerates `checkout_edit` only and is not an accepted reachability baseline, so fixing an initial typo cannot trap subsequent runs on `prior incomplete reach`.
     let pre_edit_pin = blood.query.CacheStamp.of(owner)
     let staged_only = k2_head_is_staged_only(inv.db, pre_edit_pin)
@@ -1067,6 +1073,14 @@ priv fn k2_test_checkout_once(
     } else { .None }
     let backing_verify = query_std_backing(lib).verify()
     let held = k2_test_decls_open(mut owner, q.cache_dir, move raw_decls, mut sites, lib)?
+    let rename: Option<K2Rename> = if rename_source is .Some(source) {
+        if owner_reset is .Changed || staged_pub_uncertain || projection is .Projected(_) {
+            fail HostRefusal { text: "--rename-test needs a complete checkout in the original store" }
+        }
+        k2_test_decls_materialize(mut held)?
+        let current = k2_roots(mut owner, held.decls, .Default)?
+        .Some(k2_rename_destination(source, current.view_of())?)
+    } else { .None }
     let test_paths = Set.new<str>()
     if req.targets.len() != 0 {
         for f in program.files.view_of() {
@@ -1244,6 +1258,7 @@ priv fn k2_test_checkout_once(
             r.warnings.push("$note tests for this run")
         }
     }
+    r.rename = move rename
     // Never cache a widened receipt under the caller's targeted request slot.
     r.admitted = if widened_after_reset { .None } else { .Some(admitted) }
     if req.update { r.sealed_files = captured_files }
@@ -1335,7 +1350,7 @@ pub fn dispatch_test_plan_k2(inv: CliInvocation, identity: blood.emit.BinaryIden
                     k2_apply_expect_updates(mut disk, root, eff_inv, mut lib, identity, mut r, base_req.show_output)
                     r
                 }
-            } else if failed_only || failed_replays.len() != 0 {
+            } else if failed_only || failed_replays.len() != 0 || run_req.rename_test != "" {
                 // Non-empty `exact_targets` bypasses whole-run/list caches (`k2_run_request` /
                 // `k2_list_request`), so enter checkout directly to preserve `trusted_head`.
                 k2_test_checkout_with_trusted_head(mut disk, run_inv, run_req, root, cwd, mut lib, identity, mut prof, .None, true, move failed_replays, trusted_head)?

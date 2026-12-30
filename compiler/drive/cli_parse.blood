@@ -91,7 +91,7 @@ pub const VERB_SPECS: [VerbSpec; 19] = [
     VerbSpec { kind: CommandVerb.Check, verb: "check", args_help: "[PATH|SYM...] [--offline]", flags: "--offline", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
     VerbSpec { kind: CommandVerb.Lint, verb: "lint", args_help: "[--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]", flags: "--fix --dry-run --dead --entry=+", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.Check, identity: true },
     VerbSpec { kind: CommandVerb.Fmt, verb: "fmt", args_help: "[--check | --diff] [--stdin-filepath PATH] (PATH... | - | --stdin) | --print-config | [--check | --diff] --fragment (- | --stdin)", flags: "--check --diff --stdin --stdin-filepath= --print-config --fragment", store_policy: StorePolicy.NoStore, stage: blood.drive_core.ProfileStage.Check, identity: false, accepts_db: false, accepts_store_branch: false, accepts_frozen: false },
-    VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list | --plan] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace TEST|TOKEN] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N] [--offline]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --plan --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes= --offline", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true, accepts_store_branch: false },
+    VerbSpec { kind: CommandVerb.Test, verb: "test", args_help: "[TARGET...] [-k TEXT]... [--exact] [--tag TAG]... [--skip-tag TAG]... [-x | --fail-fast] [--all-reaching] [--list | --plan] [--rename-test HEAD/ID=NEW_NAME] [--last] [--failed] [--dev | --release] [--guard[=underflow]] [--asan | --tsan | --ubsan] [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm|native] [--trace TEST|TOKEN] [--timeout SEC|TEST=SEC]... [--show-output] [--update] [--slowest N] [--offline]", flags: "--all-reaching --timeout=+ -k=+ --exact --tag=+ --skip-tag=+ -x --fail-fast --show-output --update --list --plan --rename-test= --last --failed --dev --release --guard? --asan --tsan --ubsan --trace --seed= --seeds= --fuzz= --engine= --replay= --slowest= --trials= --shrink-probes= --offline", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true, accepts_store_branch: false },
     VerbSpec { kind: CommandVerb.Bench, verb: "bench", args_help: "[-k SUBSTR] [--samples N] [--warmup-ms MS] [--min-ms MS] [--hw] [--compare REF] [--save PATH|NAME] [--sums TSV] [--twin NAME] [FILE|DIR|NAME...]", flags: "-k= --samples= --warmup-ms= --min-ms= --hw --save= --compare= --sums= --twin=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.TestRun, identity: true },
     VerbSpec { kind: CommandVerb.Show, verb: "show", args_help: "[--sig [--docs] | --docs | --callers [--kind calls|types|traits|impls|all] [--all] | --expanded] SYM...", flags: "--sig --docs --callers --expanded --all --kind=", store_policy: StorePolicy.SyncWorkspace, stage: blood.drive_core.ProfileStage.StoreCommit, identity: false },
     VerbSpec { kind: .Build, verb: "build", args_help: "[ENTRY] [-o OUT] [--dev | --release] [--emit exe|dylib|cdylib|staticlib|ir | --export-rt] [--opt 0|1|2|3|s|z] [--lto off|thin|full] [--pgo off|generate[=DIR]|use=PATH] [--asan | --tsan | --ubsan] [--symbols] [--emit-header PATH] [--rt-prefix NAME] [--state-type TYPE] [--target TRIPLE] [--wasm-stack-size BYTES] [--offline]", flags: "--dev --release --emit= --export-rt --opt= --lto= --pgo= --asan --tsan --ubsan --symbols --emit-header= --rt-prefix= --state-type= -o= --target= --wasm-stack-size= --offline", hidden_flags: "--strip-blame --no-fallback --dylib --cdylib --staticlib --emit-ir --std-store=", store_policy: .SyncWorkspace, stage: .Emit, identity: true },
@@ -1491,6 +1491,7 @@ priv fn format_verb_flags(flags: str) -> str {
 priv fn verb_help_notes(word: str) -> Vec<str> {
     match word {
         "test" => [
+            "--json --rename-test HEAD/ID=NEW_NAME checks the previous receipt head and choice ID against this store and reports rename.old_id and rename.new_id. Use a fully qualified destination. This does not transfer passes.",
             "--plan previews the default run without executing tests or recording passes. With --json, see evaluated and each choice's plan.action (run, reuse, unknown) and plan.reason.",
             "Fuzz (--fuzz) uses candidates (50) or seconds (30s) per target. --dev is the default; --release (-O3) combines freely with --guard[=underflow] or one of --asan/--tsan/--ubsan (not both).",
             "--trace is a switch (not --trace=VAL) that traces one test, one seed or one replay on the VM; it requires one positional TEST, bt1_ TOKEN, or --replay TOKEN (e.g. --trace TEST, --trace --seed S TEST, or --trace --replay TOKEN).",
@@ -2209,6 +2210,7 @@ pub struct TestRequest {
     list: bool = false
     /// A listing with a read-only verdict probe for each selected test.
     plan: bool = false
+    rename_test: str = ""
     last: bool = false
     failed: bool = false
     trace: bool = false
@@ -2597,6 +2599,10 @@ fn test_request(verb: str, split: SplitFlags) -> TestRequest fails { CliError } 
     let trials = test_trials(verb, split)?
     let shrink_probes = test_shrink_probes(verb, split)?
     let n = split.positionals.len()
+    let rename_test = split.values.lookup("--rename-test") ?? ""
+    if split.values.contains("--rename-test") && (rename_test == "" || last || failed || update || trace || !(cases is .Default)) {
+        fail CliError.BadOperand { verb: verb.clone(), arg: "--rename-test", want: "HEAD/ID=NEW_NAME on a default test run or listing", refusal: true }
+    }
     if last && failed {
         fail CliError.BadOperand { verb: verb.clone(), arg: "--last/--failed", want: "either --last or --failed, not both" }
     }
@@ -2705,7 +2711,7 @@ fn test_request(verb: str, split: SplitFlags) -> TestRequest fails { CliError } 
     }
     TestRequest {
         targets, filter, exact, tags, skip_tags, fail_fast, cases, engine, release: eff_release, guard: eff_guard, sanitizer,
-        list, plan, last, failed, trace, show_output, update, slowest, trials, shrink_probes, all_reaching,
+        list, plan, rename_test, last, failed, trace, show_output, update, slowest, trials, shrink_probes, all_reaching,
         timeout,
     }
 }
