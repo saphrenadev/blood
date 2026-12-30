@@ -2462,6 +2462,61 @@ priv fn lt_assert_loc_at(
     assert loc.range == want_range
 }
 
+test "lsp type definition follows checked locals across unsaved edits (#1253)" {
+    if std.os.target_os() > 1 { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = std.os.temp_dir(sse_tmp(), "blood-lsp-type")?
+        defer { std.os.remove_all(root) ?? () }
+        std.os.mkdir_all("$root/src")?
+        lt_put("$root/package.blood", "Package { name: \"example\" }\n")?
+        let src = std.text.join([
+            "namespace example",
+            "priv struct Item { value: u8 }",
+            "priv struct Other { value: u8 }",
+            "priv fn make() -> Item { Item { value: 21 } }",
+            "priv fn other() -> Other { Other { value: 21 } }",
+            "pub fn main() -> u8 {",
+            "    let x = make()",
+            "    let n = 1u8",
+            "    x.value + n",
+            "}",
+            "",
+        ], "\n")
+        lt_put("$root/src/main.blood", src)?
+        let uri = blood.lsp.path_to_uri("$root/src/main.blood")?
+        let be = lsp_backend_new(LspBackendConfig { identity: k2r_identity()? })
+        defer lsp_backend_close(mut be)
+        let _ = lsp_backend_handle(mut be, .Initialize {
+            root_uri: .Some(blood.lsp.path_to_uri(root)?), root_path: .None, encoding: .Utf8,
+        })
+        let id = blood.lsp.RpcId.Int { value: 1 }
+        let edited = src.replace("x = make()", "x = other()")
+        for (version, live, name) in [(1i64, src, "Item"), (2i64, edited, "Other")] {
+            let doc = lt_doc(uri.clone(), version, live.clone())
+            let change: blood.lsp.LspAction = if version == 1 {
+                .DidOpen { doc: doc.clone() }
+            } else {
+                .DidChange { doc: doc.clone() }
+            }
+            lt_assert_clean_diags(lsp_backend_handle(mut be, move change), uri)
+            let use_off = lt_find_byte(live, "x.value")
+            let bind_off = lt_find_byte(live, "x = ")
+            for offset in [use_off, bind_off] {
+                let reply = lsp_backend_handle(mut be, .TypeDefinition {
+                    id: id.clone(), doc: doc.clone(), byte_offset: offset, token: 42,
+                })
+                let .Definition { result, token: 42, .. } = reply else { assert false; return }
+                lt_assert_loc_at(result, uri, live, lt_find_byte(live, name), name.len())
+            }
+            lt_assert_loc_at(lt_def_at(mut be, uri, version, live, use_off), uri, live, bind_off, 1)
+            let primitive = lsp_backend_handle(mut be, .TypeDefinition {
+                id: id.clone(), doc, byte_offset: lt_find_byte(live, "+ n") + 2, token: 43,
+            })
+            assert primitive is .Definition { result: .None, token: 43, .. }
+        }
+    }
+}
+
 test "lsp_backend: go-to-definition resolves explicit signature types, generics, fields, impls, needs/fails, and sibling files (#1331)" {
     if std.os.target_os() > 1u8 { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {

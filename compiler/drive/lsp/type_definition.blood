@@ -1,0 +1,84 @@
+/// Join checked local types to the lexical uses of each presentation slot. In particular,
+/// sibling scopes can reuse both a spelling and a resolver level, but not a presentation slot.
+namespace blood.drive
+
+priv fn lsp_collect_local_types(
+    mut cs: blood.query.QuerySession,
+    mut ctx: LspImplicitCtx,
+    g: blood.cfg.Cfg,
+    mut types: Map<u32, Option<blood_core.DefId>>,
+    depth: u64,
+) needs { std.sys.Fs } {
+    if depth >= LSP_CFG_MAX_DEPTH { return }
+    for local in g.locals.rows {
+        let .Some(pres) = local.pres_local else { continue }
+        let .Some(ti) = lsp_cfg_peel_view_mut(g.types, local.ty) else { continue }
+        let .Named { slot, .. } = g.types.nodes[ti] else { continue }
+        let .Some(id) = lsp_cfg_resolve_slot_path(mut cs, mut ctx, slot) else { continue }
+        lsp_cfg_record_expr_owner(mut types, pres, id)
+    }
+    for closure in g.closures.rows {
+        lsp_collect_local_types(mut cs, mut ctx, closure.body, mut types, depth + 1)
+    }
+    for closure in g.capture_facts {
+        lsp_collect_local_types(mut cs, mut ctx, closure.body, mut types, depth + 1)
+    }
+}
+
+priv fn lsp_index_local_types(
+    be: LspBackend,
+    mut cs: blood.query.QuerySession,
+    mut ctx: LspImplicitCtx,
+    rd: K2Def,
+    cand: LspImplicitCandidate,
+    def_id_to_idx: Map<blood_core.DefId, u64>,
+    cfg: blood.cfg.Cfg,
+    ops: Vec<blood.cfg.Cfg>,
+    step_cfg: Option<blood.cfg.Cfg>,
+    mut spans: Map<str, Vec<LspNavSpan>>,
+) needs { std.sys.Fs } {
+    let owners: Map<u32, Option<blood_core.DefId>> = Map.new()
+    lsp_collect_local_types(mut cs, mut ctx, cfg, mut owners, 0)
+    for op in ops { lsp_collect_local_types(mut cs, mut ctx, op, mut owners, 0) }
+    if step_cfg is .Some(step) { lsp_collect_local_types(mut cs, mut ctx, step, mut owners, 0) }
+    if owners.is_empty() { return }
+    let steps = (rd.def.exprs.len() + rd.def.pats.len()) * 16 + 16384
+    let .Some(scoped) = blood.scoped_pres_locals(rd.def, 512, steps) else { return }
+    let item_lo = be.defs[cand.def_idx].span.lo
+    let seen = Set.new<u32>()
+    for ei in 0..std.num.min(rd.def.exprs.len(), rd.spans.len()) {
+        if !(rd.def.exprs[ei] is .Local | .Param) { continue }
+        let .Some(pres) = scoped.expr_at(ei) else { continue }
+        let .Some(.Some(id)) = owners.get_cloned(pres) else { continue }
+        let .Some(di) = def_id_to_idx.get_cloned(id) else { continue }
+        if !lsp_is_type_nav_tag(be.defs[di].tag) { continue }
+        let es = rd.spans[ei]
+        let .Some(span) = blood.lsp.ByteSpan.from_item_rel(
+            item_lo, es.rel_lo.to_u64(), es.len.to_u64(),
+        ) else { continue }
+        let .Some(nav) = lsp_lookup_nav(be, cand.uri, span.lo) else { continue }
+        let .Local { span: binder } = nav.target else { continue }
+        if nav.span != span { continue }
+        let target = LspNavTarget.Def { def_index: di }
+        spans.push_entry<str, LspNavSpan>(cand.uri.clone(), LspNavSpan { span, target })
+        if seen.insert(pres) {
+            spans.push_entry<str, LspNavSpan>(cand.uri.clone(), LspNavSpan { span: binder, target })
+        }
+    }
+}
+
+priv fn lsp_resolve_type_definition(
+    be: LspBackend,
+    doc: blood.lsp.OpenDoc,
+    offset: u64,
+) -> Option<blood.lsp.Location> needs { std.sys.Fs } {
+    let snap = be.snapshots.get_cloned(doc.uri) ?? return .None
+    // A changed initializer can change the type even when the use itself hasn't moved.
+    if snap.text != doc.text { return .None }
+    let nav = be.type_nav_by_uri.get_view_str(doc.uri) ?? return .None
+    let hit = lsp_doc_nav_lookup(nav, offset) ?? return .None
+    let .Def { def_index } = hit.target else { return .None }
+    let uris = lsp_open_uri_by_rel(be)
+    let cache: Map<str, Option<(str, blood.lsp.LineIndex)>> = Map.new()
+    lsp_def_location_for_doc(be, uris, snap, doc, be.defs[def_index], mut cache)
+}

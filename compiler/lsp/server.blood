@@ -32,6 +32,7 @@ pub enum LspAction {
     DidClose { uri: str },
     Hover { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     Definition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
+    TypeDefinition { id: RpcId, doc: OpenDoc, byte_offset: u64, token: u64 },
     DocumentSymbols { id: RpcId, doc: OpenDoc, token: u64 },
     WorkspaceSymbols { id: RpcId, query: str, docs: Vec<OpenDoc>, token: u64 },
 }
@@ -55,6 +56,7 @@ pub enum LspReply {
     ShowMessage { kind: MessageType, message: str },
     Diagnostics { batch: Vec<PublishDiagnosticsParams>, active_uris: Option<Set<str>> = .None },
     Hover { id: RpcId, result: Option<Hover>, token: u64 },
+    /// Both definition requests return a single location or null.
     Definition { id: RpcId, result: Option<Location>, token: u64 },
     DocumentSymbols { id: RpcId, result: Vec<DocumentSymbol>, token: u64 },
     WorkspaceSymbols { id: RpcId, result: Vec<SymbolInformation>, token: u64 },
@@ -123,6 +125,7 @@ pub fn default_capabilities(enc: PositionEncoding) -> ServerCapabilities {
         },
         hover_provider: true,
         definition_provider: true,
+        type_definition_provider: true,
         document_symbol_provider: true,
         workspace_symbol_provider: true,
         folding_range_provider: true,
@@ -320,7 +323,8 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
         s.phase = ServerPhase.ShuttingDown
         return send_event(encode_rpc_response(rpc_ok_null(id)))
     }
-    if method == "textDocument/hover" || method == "textDocument/definition" {
+    if method == "textDocument/hover" || method == "textDocument/definition"
+        || method == "textDocument/typeDefinition" {
         let is_hover = method == "textDocument/hover"
         let .Ok(params) = try std.json.decode<TextDocumentPositionParams>(params_json) else {
             if is_hover {
@@ -335,6 +339,9 @@ fn handle_request(mut s: Server, move id: RpcId, method: str, params_json: str) 
         let token = record_in_flight(mut s.in_flight, mut s.next_token, id, kind)
         if is_hover {
             return action_event(LspAction.Hover { id, doc, byte_offset, token })
+        }
+        if method == "textDocument/typeDefinition" {
+            return action_event(LspAction.TypeDefinition { id, doc, byte_offset, token })
         }
         return action_event(LspAction.Definition { id, doc, byte_offset, token })
     }

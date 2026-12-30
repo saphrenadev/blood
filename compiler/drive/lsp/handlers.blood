@@ -74,6 +74,7 @@ priv fn lsp_clear_index(mut be: LspBackend) {
     be.indexed_digests.clear()
     be.failing_closed = Set.new()
     be.nav_by_uri = Map.new()
+    be.type_nav_by_uri.clear()
     be.uri_by_rel = Map.new()
     be.has_indexed = false
 }
@@ -559,7 +560,7 @@ priv fn refresh_once(mut be: LspBackend, can_retry: bool) -> RefreshAttempt need
         if retry_owner is .Some && lsp_any_root_refused(cs, saved_open.view_of()) {
             lsp_unreported_closed_products(cs, retained_closed.view_of())
         } else { [] }
-    lsp_enrich_implicit_variants(mut be, mut cs, read, uri_by_rel, sink.by_uri)
+    lsp_enrich_checked_navigation(mut be, mut cs, read, uri_by_rel, sink.by_uri)
     blood.query.QuerySession.into_resident(move cs, mut be.resident)
     // Re-check still-present previously failing closed defs in their own read-only wave only while
     // an open root is refused, preserving open diagnostics and evaluating closed consts directly.
@@ -1187,6 +1188,13 @@ priv fn lsp_backend_handle(
             } else {
                 lsp_resolve_definition(be, doc, byte_offset)
             }
+            .Definition { id, result, token }
+        }
+        .TypeDefinition { id, doc, byte_offset, token } => {
+            lsp_ensure_roots(mut be)
+            lsp_rootless_focus_doc(mut be, doc.uri)
+            lsp_check_std_fresh(mut be)
+            let result = lsp_resolve_type_definition(be, doc, byte_offset)
             .Definition { id, result, token }
         }
         .DocumentSymbols { id, doc, token } => {

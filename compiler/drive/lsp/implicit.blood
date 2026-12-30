@@ -1,4 +1,4 @@
-/// Post-check enrichment for implicit leading-dot enum variants and receiverless dot calls.
+/// Post-check enrichment for implicit leading-dot enum variants, dot calls, and local types.
 ///
 /// Reads `Check`'s existing `.TypedCore` `Cfg` on demand via `QuerySession.output_nocache` so
 /// unpacked answers skip `cache.objects` (the verified block remains in `cache.blocks`), and stays
@@ -1179,7 +1179,8 @@ priv fn lsp_collect_implicit_candidates(
             } else {
                 (Map.new(), Set.new())
             }
-            if expr_wants.len() > 0 || pat_eids.len() > 0 {
+            if expr_wants.len() > 0 || pat_eids.len() > 0
+                || read.defs[ri].def.exprs.any({ expr => expr is .Local | .Param }) {
                 candidates.push(LspImplicitCandidate {
                     def_idx: di,
                     read_row: ri,
@@ -1294,6 +1295,7 @@ priv fn lsp_enrich_candidate(
     def_id_to_idx: Map<blood_core.DefId, u64>,
     mut err_cache: Map<str, Option<Vec<blood.lsp.ByteSpan>>>,
     mut extra_nav_by_uri: Map<str, Vec<LspNavSpan>>,
+    mut type_spans: Map<str, Vec<LspNavSpan>>,
     cand: LspImplicitCandidate,
 ) needs { std.sys.Fs } {
     let id = be.defs[cand.def_idx].id
@@ -1307,6 +1309,10 @@ priv fn lsp_enrich_candidate(
     }
     ctx.owner_id = .Some(id)
     ctx.slot_lineages = move slot_lineages
+    lsp_index_local_types(
+        be, mut cs, mut ctx, read.defs[cand.read_row], cand, def_id_to_idx,
+        cfg, ops, step_cfg, mut type_spans,
+    )
     if cand.expr_wants.len() > 0 {
         let hits = LspExprHits {}
         lsp_cfg_collect_implicit_exprs(mut cs, mut ctx, cfg, cand.expr_wants, mut hits, 0)
@@ -1346,15 +1352,15 @@ priv fn lsp_merge_extra_nav(
     }
 }
 
-/// Enriches open-file `expr_targets` and `nav_by_uri` with resolved enum owners for implicit
+/// Builds the local type index and enriches open-file `expr_targets` and `nav_by_uri` for implicit
 /// leading-dot variants (`.Leader`, `.Some(1)`, `.Pair { a: 1 }`, and patterns in `match`, `is`,
 /// `let ... else`, and irrefutable `let .One = only`) and validates speculative receiverless
 /// `DotCall` targets by reading `Check`'s existing `.TypedCore` CFG on demand via `output_nocache`
 /// (skipping `cache.objects` while the block stays in `cache.blocks`). The fast path skips
-/// definitions without candidate sites or owned pattern anchors (not all companion calls). When
+/// definitions without local uses, candidate sites, or owned pattern anchors. When
 /// `Check` is unavailable, only `DotCall`s overlapping an error diagnostic are cleared; intrinsic-
 /// lowered and struct-make companions with no conflicting enum or call target are preserved.
-priv fn lsp_enrich_implicit_variants(
+priv fn lsp_enrich_checked_navigation(
     mut be: LspBackend,
     mut cs: blood.query.QuerySession,
     read: K2Read,
@@ -1367,11 +1373,16 @@ priv fn lsp_enrich_implicit_variants(
     let ctx = LspImplicitCtx {}
     let err_cache: Map<str, Option<Vec<blood.lsp.ByteSpan>>> = Map.new()
     let extra_nav_by_uri: Map<str, Vec<LspNavSpan>> = Map.new()
+    let type_spans: Map<str, Vec<LspNavSpan>> = Map.new()
     for cand in candidates {
         lsp_enrich_candidate(
             mut be, mut cs, mut ctx, read, by_uri, def_id_to_idx, mut err_cache,
-            mut extra_nav_by_uri, cand,
+            mut extra_nav_by_uri, mut type_spans, cand,
         )
     }
     lsp_merge_extra_nav(mut be.nav_by_uri, move extra_nav_by_uri)
+    for (uri, spans) in move type_spans.into_entries() {
+        let (sorted, max_hi) = lsp_nav_finalize_spans(move spans)
+        be.type_nav_by_uri.insert(uri, LspDocNav { spans: sorted, max_hi })
+    }
 }

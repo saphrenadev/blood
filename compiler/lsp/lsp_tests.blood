@@ -65,7 +65,8 @@ priv fn null_reply(move action: LspAction) -> LspReply {
             active_uris: .None,
         },
         .Hover { id, token, .. } => .Hover { id, result: .None, token },
-        .Definition { id, token, .. } => .Definition { id, result: .None, token },
+        .Definition { id, token, .. } | .TypeDefinition { id, token, .. } =>
+            .Definition { id, result: .None, token },
         .DocumentSymbols { id, token, .. } => .DocumentSymbols { id, result: [], token },
         .WorkspaceSymbols { id, token, .. } => .WorkspaceSymbols { id, result: [], token },
     }
@@ -147,7 +148,7 @@ fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) -> LspR
             }
             LspReply.Hover { id, result: res, token }
         },
-        LspAction.Definition { id, doc, token, .. } => {
+        LspAction.Definition { id, doc, token, .. } | LspAction.TypeDefinition { id, doc, token, .. } => {
             LspReply.Definition {
                 id,
                 result: Option.Some(Location { uri: doc.uri.clone(), range: lsp_test_range(0u32, 3u32, 0u32, 7u32) }),
@@ -176,7 +177,7 @@ priv fn lsp_test_action_token(ev: LspEvent) -> u64 {
     match ev {
         LspEvent.Action { action } => match action {
             LspAction.Hover { token, .. } => token,
-            LspAction.Definition { token, .. } => token,
+            LspAction.Definition { token, .. } | LspAction.TypeDefinition { token, .. } => token,
             LspAction.DocumentSymbols { token, .. } => token,
             LspAction.WorkspaceSymbols { token, .. } => token,
             _ => 0u64,
@@ -357,6 +358,7 @@ test "lsp protocol: InitializeResult and recursive DocumentSymbol round-trip wit
     assert wire.contains("\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":false}}")
     assert wire.contains("\"hoverProvider\":true")
     assert wire.contains("\"definitionProvider\":true")
+    assert wire.contains("\"typeDefinitionProvider\":true")
     assert wire.contains("\"documentSymbolProvider\":true")
     assert wire.contains("\"workspaceSymbolProvider\":true")
     assert wire.contains("\"foldingRangeProvider\":true")
@@ -474,6 +476,17 @@ test "lsp server: lifecycle, sync, diagnostic clearing, cancellation, and stdio 
 
     let sym_replies: Vec<str> = lsp_test_step(mut s, mut host, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///workspace/a.blood\"}}}")
     assert sym_replies.len() == 1u64 && sym_replies[0u64].contains("\"name\":\"main\"")
+
+    let type_events = s.step_batch([
+        r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"file:///workspace/a.blood"},"position":{"line":0,"character":3}}}"#,
+    ])
+    assert type_events.len() == 1
+    assert type_events[0] is .Action { action: .TypeDefinition { byte_offset: 3, .. } }
+    let type_frames = server_apply(mut s, .Definition {
+        id: .Int { value: 8 }, result: .None, token: lsp_test_action_token(type_events[0]),
+    })
+    assert type_frames.len() == 1
+    assert type_frames[0] == r#"{"jsonrpc":"2.0","id":8,"result":null}"#
 
     // Same-batch cancellation suppresses request id 5.
     let cancel_replies: Vec<str> = lsp_test_step_batch(mut s, mut host, [

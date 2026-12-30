@@ -2,8 +2,7 @@
 ///
 /// Covers lifecycle (`initialize`, `initialized`, `shutdown`, `exit`), cancellation
 /// (`$/cancelRequest`), full-document sync (`didOpen`, `didChange`, `didSave`, `didClose`), and
-/// the four alpha intelligence features (`publishDiagnostics`, `hover`, `definition`,
-/// `documentSymbol`).
+/// diagnostics, hover, definition and type definition, symbols, and folding ranges.
 namespace blood.lsp;
 
 /// JSON-RPC protocol version string required on every message.
@@ -250,6 +249,7 @@ pub struct ServerCapabilities {
     text_document_sync: TextDocumentSyncOptions,
     hover_provider: bool,
     definition_provider: bool,
+    pub type_definition_provider: bool,
     document_symbol_provider: bool,
     workspace_symbol_provider: bool,
     folding_range_provider: bool,
@@ -317,7 +317,7 @@ pub struct DidSaveTextDocumentParams {
     @std.Json(omit_empty: true) text: Option<str> = .None,
 }
 
-/// Parameters shared by `textDocument/hover` and `textDocument/definition`.
+/// Parameters shared by hover and position-based navigation requests.
 @derive(std.Json, std.Eq)
 pub struct TextDocumentPositionParams {
     @std.Json(rename: "textDocument") text_document: TextDocumentIdentifier,

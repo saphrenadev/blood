@@ -955,6 +955,7 @@ priv fn lsp_index_from_read(
     be.open_base_text.clear()
     be.indexed_digests.clear()
     be.nav_by_uri = next_nav_by_uri
+    be.type_nav_by_uri.clear()
     be.uri_by_rel = uri_by_rel.clone()
     be.has_indexed = true
 }
