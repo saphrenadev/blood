@@ -618,7 +618,8 @@ test "blake3 keyed 4-chunk and collapse paths keep homing and retain wipes at -O
         let .Some(raw_upd) = hash_wipe_find_fn(raw_ir, r"std.hash.Blake3.update$")
             else { assert false; return }
         assert hash_wipe_call_count(raw_upd, r"std.hash.blake3_wipe_x4$") == 1
-        assert hash_wipe_call_count(raw_upd, r"std.hash.blake3_wipe_words$") == 2
+        // Two earlier sites, three subtree results, two lane extracts and the final chunk.
+        assert hash_wipe_call_count(raw_upd, r"std.hash.blake3_wipe_words$") == 8
         assert hash_wipe_call_count(raw_upd, r"std.hash.blake3_wipe_g8$") == 2
         assert hash_wipe_call_count(raw_upd, r"std.hash.blake3_wipe_g16$") == 2
 
@@ -703,6 +704,8 @@ test "blake3 keyed 4-chunk and collapse paths keep homing and retain wipes at -O
             let .Some(sb_raw) = hash_wipe_owner_shard(raws, sub)
                 else { assert false; return }
             let (sv, sa) = hash_wipe_sum_with_helpers(sb, sb_raw, raws, opt_ir, 0)
+            // In addition to the scratch wipe, retain the keyed index barrier.
+            if sub == r"std.hash.root_into$" { assert sa > sv }
             total_vops += sv
             total_asm += sa
             pcv_calls += hash_wipe_call_count(sb, r"std.hash.parent_cv$")

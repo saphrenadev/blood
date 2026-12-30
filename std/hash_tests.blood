@@ -1654,7 +1654,10 @@ test "Blake3 keyed and derive_key streaming match one-shot across multi-chunk ba
     let buf: Vec<u8> = Vec.filled<u8>(40 * 1024 + 17, 0u8)
     for i in 0u64..buf.len() { buf[i] = ((i * 251 + 19) & 0xff).to_u8() }
     let data: [u8] = buf.view_of()
-    let lens: [u64; 7] = [5123u64, 8192u64, 9221u64, 16384u64, 17409u64, 33799u64, 40977u64]
+    let lens: [u64; 15] = [
+        1025u64, 2049u64, 3072u64, 4097u64, 5123u64, 8192u64, 8193u64, 9221u64,
+        16384u64, 16385u64, 17409u64, 24577u64, 32769u64, 33799u64, 40977u64,
+    ]
     for n in lens {
         let want_k = std.hash.blake3_keyed(key, data[0..n])
         let hk = std.hash.Blake3.keyed(key)

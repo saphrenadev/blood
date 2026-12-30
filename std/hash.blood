@@ -1430,7 +1430,9 @@ priv fn push_subtree_cv(mut h: std.hash.Blake3, cv_in: [u32; 8], shift: u64) {
 priv fn flush_gstack(mut h: std.hash.Blake3, gstack: [[[u32; 16]; 8]; 9], gdepth: u64, batch: u64, max_batches: u64, subtree_shift: u64)
     requires gdepth <= GSTACK_DEPTH && h.depth <= 54 && gdepth <= 54 - h.depth {
     if batch == max_batches {
-        push_subtree_cv(mut h, collapse16_to_cv(gstack[0], h.key, h.flags), subtree_shift)
+        let scv: [u32; 8] = collapse16_to_cv(gstack[0], h.key, h.flags)
+        push_subtree_cv(mut h, scv, subtree_shift)
+        if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
     } else if gdepth > 0 {
         let base: u64 = h.depth
         // Re-link `gdepth <= 54 - base` to the local copy so the prover eliminates `h.stack[base + i]`.
@@ -1459,7 +1461,9 @@ priv fn finalize_gstack(gstack: [[[u32; 16]; 8]; 9], gdepth: u64, key: [u32; 8],
 priv fn flush_gstack4(mut h: std.hash.Blake3, gstack: [[simd<u32, 4>; 8]; 11], gdepth: u64, batch: u64, max_batches: u64, subtree_shift: u64)
     requires gdepth <= GSTACK4_DEPTH && h.depth <= 54 && gdepth <= 54 - h.depth {
     if batch == max_batches {
-        push_subtree_cv(mut h, collapse4_to_cv(gstack[0], h.key, h.flags), subtree_shift)
+        let scv: [u32; 8] = collapse4_to_cv(gstack[0], h.key, h.flags)
+        push_subtree_cv(mut h, scv, subtree_shift)
+        if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
     } else if gdepth > 0 {
         let base: u64 = h.depth
         // Re-link `gdepth <= 54 - base` to the local copy so the prover eliminates `h.stack[base + i]`.
@@ -1785,7 +1789,9 @@ pub fn std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8]) {
                 } else {
                     let g: [simd<u32, 4>; 8] = [std.simd.u32x4.splat(0); 8]
                     compress_4chunks_x4_key_into(mut g, h.key, bytes, at, h.chunks, h.flags)
-                    push_subtree_cv(mut h, collapse4_to_cv(g, h.key, h.flags), 2)
+                    let scv: [u32; 8] = collapse4_to_cv(g, h.key, h.flags)
+                    push_subtree_cv(mut h, scv, 2)
+                    if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
                     if h.flags != 0u32 { blake3_wipe_x4(mut g) }
                     at = at + 4 * CHUNK_LEN
                 }
@@ -1833,20 +1839,28 @@ pub fn std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8]) {
                 } else {
                     let g: [[u32; 16]; 8] = [[0u32; 16]; 8]
                     compress_16chunks_into(mut g, h.key, bytes, at, h.chunks, h.flags)
-                    push_subtree_cv(mut h, collapse16_to_cv(g, h.key, h.flags), 4)
+                    let scv: [u32; 8] = collapse16_to_cv(g, h.key, h.flags)
+                    push_subtree_cv(mut h, scv, 4)
+                    if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
                     if h.flags != 0u32 { blake3_wipe_g16(mut g) }
                     at = at + 16 * CHUNK_LEN
                 }
             } else if (h.chunks & 7) == 0 {
                 let g8: [[u32; 8]; 8] = [[0u32; 8]; 8]
                 compress_8chunks_into(mut g8, h.key, bytes, at, h.chunks, h.flags)
-                push_subtree_cv(mut h, collapse8_to_cv(g8, h.key, h.flags), 3)
+                let scv: [u32; 8] = collapse8_to_cv(g8, h.key, h.flags)
+                push_subtree_cv(mut h, scv, 3)
+                if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
                 if h.flags != 0u32 { blake3_wipe_g8(mut g8) }
                 at = at + 8 * CHUNK_LEN
             } else {
                 let g: [[u32; 16]; 8] = [[0u32; 16]; 8]
                 compress_16chunks_into(mut g, h.key, bytes, at, h.chunks, h.flags)
-                for k in 0..16 { push_cv(mut h, extract_cv16_lane(g, k)); }
+                for k in 0..16 {
+                    let lane: [u32; 8] = extract_cv16_lane(g, k)
+                    push_cv(mut h, lane)
+                    if blake3_is_keyed(h.flags) { blake3_wipe_words(mut lane) }
+                }
                 if h.flags != 0u32 { blake3_wipe_g16(mut g) }
                 at = at + 16 * CHUNK_LEN
             }
@@ -1856,9 +1870,15 @@ pub fn std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8]) {
             let g8: [[u32; 8]; 8] = [[0u32; 8]; 8]
             compress_8chunks_into(mut g8, h.key, bytes, at, h.chunks, h.flags)
             if (h.chunks & 7) == 0 {
-                push_subtree_cv(mut h, collapse8_to_cv(g8, h.key, h.flags), 3)
+                let scv: [u32; 8] = collapse8_to_cv(g8, h.key, h.flags)
+                push_subtree_cv(mut h, scv, 3)
+                if blake3_is_keyed(h.flags) { blake3_wipe_words(mut scv) }
             } else {
-                for k in 0..8 { push_cv(mut h, extract_cv8_lane(g8, k)); }
+                for k in 0..8 {
+                    let lane: [u32; 8] = extract_cv8_lane(g8, k)
+                    push_cv(mut h, lane)
+                    if blake3_is_keyed(h.flags) { blake3_wipe_words(mut lane) }
+                }
             }
             if h.flags != 0u32 { blake3_wipe_g8(mut g8) }
             at = at + 8 * CHUNK_LEN
@@ -1889,7 +1909,10 @@ pub fn std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8]) {
     }
     loop () {
         if len - at <= CHUNK_LEN { break }
-        push_cv(mut h, compress_chunk(h.key, bytes, at, h.chunks, h.flags))
+        // Give the returned chunk its own wipe, independent of the merge scratch in push_cv.
+        let chunk: [u32; 8] = compress_chunk(h.key, bytes, at, h.chunks, h.flags)
+        push_cv(mut h, chunk)
+        if blake3_is_keyed(h.flags) { blake3_wipe_words(mut chunk) }
         at = at + CHUNK_LEN
         continue()
     }
@@ -1907,8 +1930,8 @@ priv fn empty_output() -> Blake3Output {
 }
 
 /// Writes the root output directly into `o` (the current chunk, then the parents along the
-/// tree's right edge) word-by-word so no extra `Blake3Output` or key-bearing copy is staged
-/// on `root_into`'s stack frame; the caller owns and wipes `o`.
+/// tree's right edge). The caller owns and wipes `o`. Keep key loads inside the
+/// parent loop to limit register pressure across calls. Backend spills remain best effort.
 priv fn root_into(h: std.hash.Blake3, mut o: Blake3Output) {
     for i in 0..8 {
         o.cv[i] = h.cv[i]
@@ -1937,8 +1960,11 @@ priv fn root_into(h: std.hash.Blake3, mut o: Blake3Output) {
     for i in 0..h.depth {
         let right: [u32; 8] = chaining_value(o)
         let left_idx: u64 = h.depth - 1 - i
-        for j in 0..8 {
-            o.cv[j] = h.key[j]
+        for j in 0u64..8u64 {
+            // Only the public index crosses the barrier. An invariant key load
+            // could otherwise be hoisted above the call to chaining_value.
+            let word = if blake3_is_keyed(h.flags) { j.black_box() & 7u64 } else { j }
+            o.cv[j] = h.key[word]
             o.block[j] = h.stack[left_idx][j]
             o.block[j + 8] = right[j]
         }
