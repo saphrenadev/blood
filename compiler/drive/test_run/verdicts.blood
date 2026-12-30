@@ -912,13 +912,15 @@ fn k2_verdicts_for(inv: CliInvocation, req: TestRequest, identity: blood.emit.Bi
     }
     if !(blood.drive_core.VerifyMode.from_env() is .Remember) { return .Off }
     let no_cache = blood.drive_core.env_is_one("BLOOD_NO_VERDICT_CACHE")
-    if !k2_verdict_request(req) {
+    // Plans use the same eligibility as an ordinary run, but cannot publish or revoke passes.
+    let eligible = if req.plan { k2_verdict_request(TestRequest { list: false, ..req.clone() }) } else { k2_verdict_request(req) }
+    if !eligible {
         if !inv.read_only_store && k2_verdict_revoke_request(req) {
             return verdicts_open_pure("$db/$K2_VERDICT_LEAF", "$db/$K2_RUN_LEAF", .RevokeOnly { no_cache }, blood.zero_hash())
         }
         return .Off
     }
-    let access = match (!no_cache, !inv.read_only_store) {
+    let access = match (!no_cache, !inv.read_only_store && !req.plan) {
         (true, true) => VerdictAccess.ReadWrite
         (true, false) => VerdictAccess.ReadOnly
         (false, true) => VerdictAccess.WriteOnly

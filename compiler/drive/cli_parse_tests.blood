@@ -2180,6 +2180,13 @@ test "cli_parse: blood test supports repeatable -k, --exact, bare --seeds N, and
         Command.Test { req } => assert req.filter == ["foo", "bar"] && req.exact && !req.fail_fast
         _ => assert false
     }
+    match pa(["test", "--plan", "--json", "-k", "foo", "--exact"])?.cmd {
+        Command.Test { req } => assert req.list && req.plan && req.filter == ["foo"] && req.exact
+        _ => assert false
+    }
+    for flag in ["--list", "--failed", "--last", "--release", "--update", "--fail-fast"] {
+        assert try { let _ = pa(["test", "--plan", flag.clone()])?; false } catch { e => e is CliError.BadOperand { .. } }
+    }
     match pa(["test", "--list", "-k", "foo", "--exact"])?.cmd {
         Command.Test { req } => assert req.list && req.filter == ["foo"] && req.exact
         _ => assert false

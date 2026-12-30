@@ -45,7 +45,24 @@ priv fn k2_prepare_probe(mut disk: blood.drive_core.Disk, mut h: K2TestHost, mut
     } else {
         .None
     }
-    if listing { return .None }
+    if listing {
+        // A plan always stops here, including on a miss. Never materialize a test observation.
+        if c.plan is .Some {
+            let prediction = if bypass is .SkipAll | .SkipRead || (t.abi.kind is .SeedRing && k2_wide_seeded_blocked(h, id, c.name)) {
+                K2Prediction { action: "run", reason: "witness or cache bypass" }
+            } else if h.verdicts is .Off {
+                K2Prediction { action: "run", reason: "verdict cache disabled" }
+            } else if !k2_verdict_cone(t) {
+                K2Prediction { action: "run", reason: "not cacheable" }
+            } else if k2_verdict_probe(mut disk, mut h, mut native_memo, id, t, path).hit is .Some {
+                K2Prediction { action: "reuse", reason: "matching cached pass" }
+            } else {
+                K2Prediction { action: "run", reason: "no matching cached pass" }
+            }
+            c.plan = .Some(move prediction)
+        }
+        return .None
+    }
     if bypass is .SkipAll {
         c.recallable = false
         return .Some(K2VerdictProbe {})
@@ -2739,7 +2756,7 @@ fn k2_run_selected_with(mut disk: blood.drive_core.Disk, owner: blood.store_v2.S
     h.slowest_limit = if req.list { 0u64 } else { req.slowest }
     h.fail_fast = !req.list && req.fail_fast
     let r = K2Receipt {
-        scope: selection.plan.scope, listing: req.list, head: qv2_hex(owner.owner().head.root), generation: owner.owner().generation.value
+        scope: selection.plan.scope, listing: req.list || req.plan, head: qv2_hex(owner.owner().head.root), generation: owner.owner().generation.value
         evaluated: qv2_hex(selection.plan.fence.head.root), target: h.target.clone(), compiler_hash: h.identity.image.hex()
         refusals: selection.plan.refused.clone(), exclusions: selection.plan.skipped.clone(), omitted: selection.plan.omitted
         requested_engine: req.effective_engine(), release: req.effective_release(), guard: req.effective_guard(), sanitizer: req.sanitizer, trace: req.trace
@@ -2755,6 +2772,7 @@ fn k2_run_selected_with(mut disk: blood.drive_core.Disk, owner: blood.store_v2.S
         r.choices.push(K2Choice {
             name: hit.name.clone(), id: k2_def_id_text(hit.id), path: hit.path.clone(),
             rerun_scope: hit.rerun_scope.clone(), depth: hit.depth, reason: hit.why,
+            plan: if req.plan { .Some(K2Prediction { action: "unknown", reason: "not prepared" }) } else { .None },
         })
     }
     let other_valid = true
@@ -2828,7 +2846,10 @@ fn k2_run_selected_with(mut disk: blood.drive_core.Disk, owner: blood.store_v2.S
             if lifted { valid = true }
         }
     }
-    if valid && !r.listing {
+    if valid && req.plan {
+        if !h.frozen && h.system_fs && h.db != "" { h.witness_index = test_witness_index(h.db) }
+        k2_execute(mut disk, owner, selection, selection.query.clone(), mut h, mut r, mut prof, mut phase)
+    } else if valid && !r.listing {
         k2_execute(mut disk, owner, selection, selection.query.clone(), mut h, mut r, mut prof, mut phase)
         let _ = blood.drive_core.advance_span(mut prof, mut phase, .Dispatch)
         if !req.update && !h.frozen && h.system_fs && h.db != "" && (h.policy.source is .Default | .Seeds | .Search) {

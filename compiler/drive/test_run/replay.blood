@@ -608,7 +608,7 @@ fn k2_pack_test_cases(cases: TestCases, mut out: Vec<u8>) {
 /// remembering verification, no cache bypass, and no `BLOOD_BUDGET_AUDIT` or
 /// `BLOOD_VERIFY_INCREMENTAL=1` emit-time pass. `--frozen` reads without writing.
 fn k2_run_request(inv: CliInvocation, req: TestRequest) -> bool needs { std.os.Libc } {
-    inv.db != "" && req.exact_targets.len() == 0u64 && k2_verdict_request(req) &&
+    inv.db != "" && req.exact_targets.len() == 0u64 && !req.plan && k2_verdict_request(req) &&
         k2_cache_env_ok() && !budget_audit_active() && !blood.emit.emit_receipt_verify_enabled()
 }
 
@@ -620,7 +620,7 @@ fn k2_run_request(inv: CliInvocation, req: TestRequest) -> bool needs { std.os.L
 /// programmatic callers (CLI parsing already rejects combining them with `--list`). `--frozen`
 /// reads without writing.
 fn k2_list_request(inv: CliInvocation, req: TestRequest) -> bool needs { std.os.Libc } {
-    inv.db != "" && req.exact_targets.len() == 0u64 && req.list && !req.trace && !req.update && req.trials is .None && req.shrink_probes is .None && !req.effective_release() && !req.effective_guard().enabled() && !req.sanitizer.is_enabled() &&
+    inv.db != "" && req.exact_targets.len() == 0u64 && req.list && !req.plan && !req.trace && !req.update && req.trials is .None && req.shrink_probes is .None && !req.effective_release() && !req.effective_guard().enabled() && !req.sanitizer.is_enabled() &&
         k2_cache_env_ok()
 }
 

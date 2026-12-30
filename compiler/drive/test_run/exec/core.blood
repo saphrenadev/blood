@@ -7,10 +7,18 @@ namespace blood.drive;
 @derive(Copy, std.Json)
 enum K2Input { Default, Seeds, Replay, Search }
 
+/// Advisory cache decision, never an observation or a recorded pass.
+@derive(std.Json)
+priv struct K2Prediction {
+    priv action: str
+    priv reason: str
+}
+
 /// One selected test, typed. `engine`/`tier` are absent until its Link and case ABI resolve,
 /// `refusal` is absent unless preparation refused, and no empty string stands in for either.
 /// The runner's own `TestObservation` is carried as-is: it is already typed state.
 struct K2Choice {
+    priv plan: Option<K2Prediction> = .None
     name: str
     id: str
     pub path: str = ""

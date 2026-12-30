@@ -138,7 +138,7 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Options`/`Config`, `as_`/`
 
 ## The CLI
 
-`blood --help` / `--help-all` / `blood VERB -h`. `check`/`test` (no `--update`)/`build` never edit files. Non-test files run sibling `*_tests.blood` + 1-hop callers (widening if none match and none refused). A bare name picking `>500` tests, or widening by `>500`, needs `--all-reaching` (`BLOOD_TEST_ALL_REACHING=1`); outside `--list`, cache hits can lift it.
+`blood --help` / `--help-all` / `blood VERB -h`. `check`/`test` (no `--update`)/`build` never edit files. Non-test files run sibling `*_tests.blood` + 1-hop callers (widening if none match and none refused). A bare name picking `>500` tests, or widening by `>500`, needs `--all-reaching` (`BLOOD_TEST_ALL_REACHING=1`); outside `--list` and `--plan`, cache hits can lift it.
 
 | Question | Command (`blood [--db DIR] [--store-branch NAME] ...`) |
 |---|---|
@@ -146,7 +146,7 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Options`/`Config`, `as_`/`
 | Bind the checkout | `load DIR` |
 | Check, lint, migrate | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` / `rewrite (--to VER [--from VER]\|--pass NAME\|RULES.blood) [--apply]` |
 | Signatures and structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |
-| Tests | `test [TARGET...] [-k TEXT] [--all-reaching] [--list] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]` |
+| Tests | `test [TARGET...] [-k TEXT] [--all-reaching] [--list \| --plan] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]` |
 | Build and measure | `build [ENTRY] [-o OUT] [--dev] [--emit exe\|dylib\|cdylib\|staticlib\|ir] [--target TRIPLE]` / `build --std-store DIR` / `run [--dev \| --release] [--symbols] [--target TRIPLE] [ENTRY \| FILE.blood] [-- ARGS...]` / `bench [-k SUBSTR] [--compare REF]` / `profile ENTRY [--alloc] [--heap-live] [--compare TAG\|PATH]` |
 | Packages, cache and toolchains | `pkg add\|remove\|update\|lock\|fetch\|why\|info\|search` / `cache prune [--max-gb N] [--dry-run]` / `toolchain install <ver>\|list\|default <ver>\|use <ver>` / `update [--check] [--offline]` / `lsp` |
 

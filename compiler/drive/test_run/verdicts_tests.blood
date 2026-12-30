@@ -187,6 +187,39 @@ test "K2 verdicts: a host-effectful test never answers from memory and a C sourc
     }
 }
 
+test "K2 test plan predicts reuse after edits without running or publishing verdicts" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "k2-test-plan")?
+        defer { std.os.remove_all(dir) ?? () }
+        kf_seed_std(dir)?
+        let root = kv_app(dir)?
+        let disk = blood.drive_core.system_disk()
+        let plan = TestRequest { list: true, plan: true }
+        let cold = kv_remembered(mut disk, dir, root, plan)?
+        assert cold.ok && cold.listed == 3 && cold.executed == 0 && cold.passed == 0
+        for c in cold.choices { assert c.plan is .Some(p) && p.action == "run" && c.observation is .None }
+        let first = kv_remembered(mut disk, dir, root, TestRequest {})?
+        assert first.ok && first.executed == 3
+        let listing = kv_remembered(mut disk, dir, root, TestRequest { list: true })?
+        for c in listing.choices { assert c.plan is .None }
+        let warm = kv_remembered(mut disk, dir, root, plan)?
+        assert warm.ok && !warm.replayed && warm.cached == 0
+        for c in warm.choices { assert c.plan is .Some(p) && p.action == "reuse" }
+        kv_helpers(root, "x + 40u64", "2u64 * x")?
+        let preview = kv_remembered(mut disk, dir, root, plan)?
+        let row = std.json.decode<K2ReceiptRow>(k2_render(preview, .Json).text)?
+        assert row.ok && row.listed == 3 && row.executed == 0 && row.cached == 0 && row.passed == 0
+        for c in row.choices {
+            let .Some(p) = c.plan else { assert false; return }
+            assert p.reason != "" && c.observation is .None && !c.cached
+            assert p.action == (if c.name == "app.b1" { "run" } else { "reuse" })
+        }
+        let actual = kv_remembered(mut disk, dir, root, TestRequest {})?
+        assert actual.evaluated == preview.evaluated && actual.executed == 1 && actual.cached == 2
+        assert !kv_cached(actual, "app.b1")
+    }
+}
+
 test "K2 run replay: an unchanged request answers without a query, and an edit or a damaged record falls back" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "k2-run-replay")?

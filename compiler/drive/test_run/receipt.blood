@@ -89,7 +89,9 @@ priv fn k2_text_details(r: K2Receipt, skip_plain_passes: bool, show_notes: bool,
             .ImplEdge => "ImplEdge", .DeriveEdge => "DeriveEdge", .AbsenceEdge => "AbsenceEdge"
         }
         if r.listing {
-            text.push("${c.name} (depth ${c.depth}, $why)\n")
+            text.push("${c.name} (depth ${c.depth}, $why)")
+            if c.plan is .Some(p) { text.push("  ${p.action} (${p.reason})") }
+            text.push("\n")
         } else {
             let engine = match c.engine { .Some(e) => k2_engine_name(e), .None => "unprepared" }
             text.push("${c.name} (depth ${c.depth}, $why) $engine\n")
@@ -216,6 +218,7 @@ struct K2ObservationRow {
 /// Under `--list`, `cone` through `fibers` stay at their defaults because no preparation runs.
 @derive(std.Json)
 struct K2ChoiceRow {
+    @std.Json(omit_empty: true) priv plan: Option<K2Prediction> = .None
     name: str
     id: str
     pub path: str = ""
@@ -310,7 +313,7 @@ fn k2_choice_row(r: K2Receipt, c: K2Choice, strip: bool) -> K2ChoiceRow {
         limit_ms: c.limit_ms, first: c.first, cases: c.cases, widths: c.widths.clone(), tape: c.tape, fibers: c.fibers
         refusal: match c.refusal { .Some(why) => why.clone(), .None => "" }
         observation: match c.observation { .Some(o) => .Some(k2_observation_row(o, strip)), .None => .None }
-        cached: c.cached
+        cached: c.cached, plan: c.plan.clone()
         replay_passed
     }
 }

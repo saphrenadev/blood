@@ -33,11 +33,11 @@ test "rt" (seed: u64) { provide { std.sys.MemFs } { assert round_trip()? == "hi"
 | Flag | Effect |
 |---|---|
 | `TARGET...` | Non-test: sibling `*_tests.blood` + 1-hop callers (`--all-reaching` widens). |
-| `-k TEXT`, `--list` | Name filter; list only. |
+| `-k TEXT`, `--list`, `--plan` | Name filter, list, preview cache reuse. |
 | `--tag A,B`, `--skip-tag A` | Tagged A or B (repeat for both); exclude A. |
 | `--seeds START:COUNT`, `--seed S` | Sweep (`COUNT`=`0:COUNT`); no `--fuzz`/`--replay`. |
-| `--fuzz N\|Ns` | VM candidate (N) or timed (Ns) search. |
-| `--replay TOKEN` | Runner `bt1_` token alone (no targets/`-k`/tags). |
+| `--fuzz N\|Ns` | VM search by count or time. |
+| `--replay TOKEN` | Only a `bt1_` token, no filters. |
 | `--engine vm\|native` | Fibers, extra-param tapes, taped `--replay`, `--fuzz`, `--trace` need `vm`. |
 | `--dev`, `--release` | -O0 (default)/-O3; `--guard` (no `--fuzz`) or `--asan`/`--tsan`/`--ubsan` (`--ubsan`: C/Obj-C only; Blood checks arithmetic/bounds). |
 | `--trace TEST\|TOKEN` | One VM case (seeded TEST: `--seed S`): verdict, frames, last 256 events. |
