@@ -64,7 +64,7 @@ priv fn null_reply(move action: LspAction) -> LspReply {
             batch: [PublishDiagnosticsParams { uri, version: .None, diagnostics: [] }],
             active_uris: .None,
         },
-        .Formatting { id, token, .. } => .Formatting { id, result: [], token },
+        .Formatting { id, doc, encoding, selection, token } => .Formatting { id, result: formatting_edits(doc, encoding, selection), token },
         .Hover { id, token, .. } => .Hover { id, result: .None, token },
         .Definition { id, token, .. } | .TypeDefinition { id, token, .. } =>
             .Definition { id, result: .None, token },

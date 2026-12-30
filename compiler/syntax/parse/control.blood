@@ -566,7 +566,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
             c.binds.push(BlockPrefix { stmts, lo: at, head, ty, value });
             stmts = Vec.new();
             let semi = eat_punct(mut c, Punct.Semi)
-            if !semi && !peek_newline(c) && !at_punct(c, Punct.RBrace) {
+            if !semi && !at_punct(c, Punct.RBrace) && !newline_separator(mut c) {
                 if !has_else && bare_view && view_init_operand_follows(c, c.tokens[view_pos].span) {
                     fail parse_gap_span(c.tokens[view_pos].span, Code.Syntax, "`view` goes on the type, not the value: write `let x: view T = ...`")
                 }

@@ -117,13 +117,13 @@ test "format ranges own indentation and separate glued neighbors without consumi
             let edits = formatting_edits(doc, enc, .Some(Range { start, end }))
             assert edits.len() == 1
             let edit = edits[0]
-            assert apply_ranged_change(
+            assert apply_format_edit(
                 src,
                 doc.index,
                 edit.range,
                 edit.new_text,
                 enc,
-            )? == sample.3
+            ) == sample.3
         }
     }
 }
@@ -149,7 +149,7 @@ test "range formatting verifies comma edits against the entire unsaved file" {
     assert edits.len() == 1
     let edit = edits[0]
     let after =
-        apply_ranged_change(src, doc.index, edit.range, edit.new_text, enc)?
+        apply_format_edit(src, doc.index, edit.range, edit.new_text, enc)
     assert after ==
         "fn a(){choose(1,2)}\r\n\r\n/// 🩸\r\nfn b() {\r\n    run(a, b);\r\n    R { a: 1, b: 2, c: 3 }\r\n}$suffix"
     for text in [after.clone(), "$src\nfn broken("] {
@@ -194,13 +194,13 @@ test "whole and range formatting respect parser decisions in unsaved expressions
         for range in [Option.Some(selection), Option.None] {
             let edits = formatting_edits(doc, enc, range)
             assert edits.len() == 1
-            assert apply_ranged_change(
+            assert apply_format_edit(
                 src,
                 doc.index,
                 edits[0].range,
                 edits[0].new_text,
                 enc,
-            )? == want
+            ) == want
         }
     }
 }
@@ -226,13 +226,13 @@ test "formatting uses the same record margin for whole documents and ranges" {
         {
             let edits = formatting_edits(doc, .Utf16, selection)
             assert edits.len() == 1
-            assert apply_ranged_change(
+            assert apply_format_edit(
                 src,
                 doc.index,
                 edits[0].range,
                 edits[0].new_text,
                 .Utf16,
-            )? == want
+            ) == want
         }
     }
 }
@@ -255,13 +255,13 @@ test "format ranges include attached docs and respect skipped declarations" {
         }
         let edits = formatting_edits(doc, enc, .Some(range))
         assert edits.len() == 1
-        assert apply_ranged_change(
+        assert apply_format_edit(
             src,
             doc.index,
             edits[0].range,
             edits[0].new_text,
             enc,
-        )? == want
+        ) == want
         let skipped = "// fmt: skip\n///Hello\nfn next( ){1}\nfn end( ){0}\n"
         let untouched = OpenDoc {
             uri: doc.uri.clone(),
@@ -322,13 +322,13 @@ test "range formatting separates a declaration from its own namespace" {
         let edits =
             formatting_edits(doc, .Utf16, .Some(lsp_test_range(3, 0, 3, 1)))
         assert edits.len() == 1
-        assert apply_ranged_change(
+        assert apply_format_edit(
             src,
             doc.index,
             edits[0].range,
             edits[0].new_text,
             .Utf16,
-        )? == "$prefix\n${docs}fn g() {\n    2\n}\n"
+        ) == "$prefix\n${docs}fn g() {\n    2\n}\n"
     }
 }
 
@@ -372,13 +372,13 @@ test "format ranges separate the last declaration from a trailing empty namespac
         let selection = Option.Some(lsp_test_range(pair.1, 0, pair.1, 9))
         let edits = formatting_edits(doc, .Utf16, selection)
         assert edits.len() == 1
-        assert apply_ranged_change(
+        assert apply_format_edit(
             src,
             doc.index,
             edits[0].range,
             edits[0].new_text,
             .Utf16,
-        )? ==
+        ) ==
             blood.drive_core.format_file("a.blood", src)?
     }
 }
@@ -469,13 +469,13 @@ test "format generated unsaved buffers agree with the CLI and complete item rang
                     .Some(lsp_test_range(0, 1, 0, 2)),
                 )
                 assert edits.len() == 1
-                assert apply_ranged_change(
+                assert apply_format_edit(
                     doc.text,
                     doc.index,
                     edits[0].range,
                     edits[0].new_text,
                     enc,
-                )? == sample.expected
+                ) == sample.expected
                 if sample.path != "a.blood" {
                     continue
                 }
@@ -495,13 +495,13 @@ test "format generated unsaved buffers agree with the CLI and complete item rang
                     .Some(lsp_test_range(2, 1, 2, 2)),
                 )
                 assert only.len() == 1
-                let changed = apply_ranged_change(
+                let changed = apply_format_edit(
                     src,
                     middle.index,
                     only[0].range,
                     only[0].new_text,
                     enc,
-                )?
+                )
                 assert changed == "$prefix${sample.expected}$suffix"
             }
         }
@@ -526,4 +526,10 @@ test "a full range formats a comment-only buffer just like a whole document" {
         assert edits.len() == 1
         assert edits[0].range == range && edits[0].new_text == "// hi\n"
     }
+}
+
+priv fn apply_format_edit(text: str, idx: LineIndex, range: Range, replacement: str, enc: PositionEncoding) -> str {
+    let lo = idx.position_to_offset(text, range.start, enc)
+    let hi = idx.position_to_offset(text, range.end, enc)
+    apply_ranged_change(text, lo, hi, replacement)
 }
