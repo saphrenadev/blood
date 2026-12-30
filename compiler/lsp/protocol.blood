@@ -248,6 +248,8 @@ pub struct ServerCapabilities {
     @std.Json(rename_all: "camelCase") pub position_encoding: str,
     pub text_document_sync: TextDocumentSyncOptions,
     pub hover_provider: bool,
+    pub document_formatting_provider: bool,
+    pub document_range_formatting_provider: bool,
     pub definition_provider: bool,
     pub type_definition_provider: bool,
     pub call_hierarchy_provider: bool,
@@ -364,6 +366,27 @@ pub struct DocumentSymbolParams {
 @derive(std.Json, std.Eq)
 pub struct WorkspaceSymbolParams {
     pub query: str = "",
+}
+
+/// A replacement in the negotiated position encoding.
+@derive(std.Json, Eq)
+pub struct TextEdit {
+    pub range: Range
+    @std.Json(rename: "newText") pub new_text: str
+}
+
+/// Clients send these required options even though Blood uses a fixed indent.
+@derive(std.Json, Copy)
+priv struct FormattingOptions {
+    @std.Json(rename: "tabSize") priv tab_size: u32
+    @std.Json(rename: "insertSpaces") priv insert_spaces: bool
+}
+
+@derive(std.Json)
+priv struct DocumentFormattingParams {
+    @std.Json(rename: "textDocument") priv text_document: TextDocumentIdentifier
+    priv options: FormattingOptions
+    priv range: Option<Range> = .None
 }
 
 /// Parameters of `textDocument/foldingRange`.

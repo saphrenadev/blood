@@ -1097,6 +1097,10 @@ priv fn lsp_backend_handle(
             lsp_handle_initialize(mut be, root_uri, root_path, encoding)
             .None
         }
+        .Formatting { id, doc, encoding, selection, token } => {
+            let result = lsp_format_edits(doc, encoding, selection)
+            .Formatting { id, result, token }
+        }
         .DidOpen { doc } => {
             let uri = doc.uri.clone()
             be.open_docs.insert(uri.clone(), doc)
@@ -1337,5 +1341,13 @@ priv fn lsp_run_stdio(move cfg: LspBackendConfig) -> u8 {
                 1u8
             }
         }
+    }
+}
+
+priv fn lsp_format_edits(doc: blood.lsp.OpenDoc, encoding: blood.lsp.PositionEncoding, selection: Option<blood.lsp.Range>) -> Vec<blood.lsp.TextEdit> needs { std.sys.Fs } {
+    let buffer = blood.lsp.formatting_buffer(doc.uri) ?? return []
+    match fmt_resolve_buffer(buffer) {
+        .Format { path } => blood.lsp.buffer_edits(doc, encoding, selection, path)
+        .Ignore | .Refuse => []
     }
 }

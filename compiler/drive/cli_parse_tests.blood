@@ -1394,6 +1394,9 @@ priv fn is_query_routed_verb(verb: str) -> bool {
 }
 
 priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
+    if verb == "fmt" && flag == "--fragment" { return ["fmt", flag.clone(), "-"] }
+    if verb == "fmt" && flag == "--stdin-filepath" { return ["fmt", flag.clone(), "main.blood", "-"] }
+    if verb == "fmt" { return if flag == "--stdin" || flag == "--print-config" { ["fmt", flag.clone()] } else { ["fmt", flag.clone(), "main.blood"] } }
     if verb == "load" { return ["load", flag.clone(), "."] }
     if verb == "lint" {
         if flag == "--dry-run" { return ["lint", "--fix", "--dry-run"] }
@@ -1508,6 +1511,7 @@ priv fn global_flag_argv(flag: str) -> Vec<str> {
 }
 
 priv fn base_argv_for_verb(verb: str) -> Vec<str> {
+    if verb == "fmt" { return ["fmt", "main.blood"] }
     if verb == "new" { return ["new", "."] }
     if verb == "load" { return ["load", "."] }
     if verb == "pkg" { return ["pkg", "lock"] }
@@ -2608,7 +2612,6 @@ test "cli_parse: blood help <verb> resolves VerbHelpRequested, rejects mixes/ext
     for row in [
         ("init", "did you mean 'blood new'?"),
         ("doc", "did you mean 'blood show --docs'?"),
-        ("fmt", "formatting is not implemented yet"),
         ("add", "did you mean 'blood pkg add'?"),
     ] {
         assert verb_spec(row.0) is Option.None && retired_verb_hint(row.0) is Option.None
@@ -3889,4 +3892,40 @@ test "cli_parse: build validates --wasm-stack-size syntax, bounds, target, and c
     let bh = verb_help("build")
     assert has_flag_token(bh, "--wasm-stack-size")
     assert bh.contains("1048576") && bh.contains("4294901760") && bh.contains("16 MiB") && bh.contains("fixed 1 MiB emitter limit")
+}
+
+test "cli_parse: fmt accepts multiple paths or stdin and never opens a store" {
+    assert pa(["fmt", "a.blood"])?.cmd is Command.Fmt { request: .Files { paths, mode: .Write } } && paths == ["a.blood"]
+    assert pa(["fmt", "--check", "a.blood"])?.cmd is Command.Fmt { request: .Files { paths, mode: .Check } } && paths == ["a.blood"]
+    assert pa(["fmt", "--diff", "a", "b"])?.cmd is Command.Fmt { request: .Files { paths, mode: .Diff } } && paths == ["a", "b"]
+    assert pa(["fmt", "--stdin"])?.cmd is Command.Fmt { request: .Stdin { mode: .Write, path: .None, .. } }
+    assert pa(["fmt", "--check", "--", "-"])?.cmd is Command.Fmt { request: .Files { paths, mode: .Check } } && paths == ["-"]
+    assert pa(["fmt", "--", "-", "--stdin"])?.cmd is Command.Fmt { request: .Files { paths, .. } } && paths == ["-", "--stdin"]
+    assert pa(["fmt", "--stdin-filepath", "package.blood", "-"])?.cmd is Command.Fmt { request: .Stdin { mode: .Write, path: .Some("package.blood"), .. } }
+    assert pa(["fmt", "--stdin-filepath=Untitled", "--stdin"])?.cmd is Command.Fmt { request: .Stdin { path: .None, .. } }
+    assert pa(["fmt", "--stdin-filepath=./Untitled", "-"])?.cmd is Command.Fmt { request: .Stdin { path: .Some("./Untitled"), .. } }
+    assert pa(["fmt", "--print-config"])?.cmd is Command.Fmt { request: .Config }
+    assert pa(["fmt", "--fragment", "-"])?.cmd is Command.Fmt { request: .Stdin { mode: .Write, fragment: true, .. } }
+    assert verb_store_policy("fmt") is .NoStore && !verb_identity("fmt")
+    assert try { let _ = pa(["fmt"])?; false } catch { e => e is CliError.MissingOperand { verb: "fmt", .. } }
+    let invalid: Vec<Vec<str>> = [ ["fmt", "-", "b"], ["fmt", "--write", "a"], ["fmt", "--frozen", "a"],
+        ["fmt", "--print-config", "a"], ["fmt", "--print-config", "--stdin"], ["fmt", "--print-config", "--check"],
+        ["fmt", "--fragment", "a"], ["fmt", "--fragment", "--stdin-filepath", "a", "-"], ["fmt", "--fragment", "--print-config"], ["fmt", "--stdin", "-"],
+        ["fmt", "--stdin-filepath=", "-"], ["fmt", "--stdin-filepath", "x", "y"], ["fmt", "-", "--", "-"]]
+    for args in invalid {
+        assert (try pa(args)).is_err()
+    }
+}
+
+test "cli_parse: fmt check and diff are mutually exclusive for files, stdin and fragments" {
+    let cases: Vec<Vec<str>> = [
+        ["fmt", "--check", "--diff", "a.blood"], ["fmt", "--diff", "--check", "a.blood"],
+        ["fmt", "--check", "--stdin", "--diff"], ["fmt", "--diff", "--stdin", "--check"],
+        ["fmt", "--fragment", "--check", "--diff", "-"], ["fmt", "--fragment", "--diff", "--check", "-"],
+    ]
+    for args in cases {
+        assert try { let _ = pa(args)?; false } catch {
+            e => e is CliError.BadOperand { verb: "fmt", want: "choose either --check or --diff", refusal: true, .. }
+        }
+    }
 }

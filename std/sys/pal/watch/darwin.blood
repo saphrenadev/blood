@@ -687,3 +687,14 @@ pub fn std.sys.pal_watch_darwin_wait(h: std.sys.DarwinWatchHandles, timeout_ms: 
     }
     true
 }
+
+/// Resolve a host descriptor to its stored spelling on macOS.
+pub fn std.sys.Fs.darwin_path(fd: std.os.Fd) -> Option<str> needs { std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let raw = std.sys.Fs.native_fd(fd) ?? return .None
+    try {
+        .Some(provide { std.os.Libc } { darwin_fd_path(raw.inner.raw_fd())? })
+    } catch {
+        std.os.Errno => .None
+    }
+}

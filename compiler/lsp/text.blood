@@ -293,6 +293,11 @@ fn replace_backslashes(move s: str) -> str {
 
 /// Converts a `file://` URI to a normalized filesystem path under `flavor`.
 pub fn uri_to_path_in(uri: str, flavor: std.path.PathFlavor) -> str fails { UriError } {
+    std.path.normalize_in(flavor, decoded_file_path_in(uri, flavor)?)
+}
+
+/// Leave dot components intact until the formatter has checked filesystem ancestors.
+priv fn decoded_file_path_in(uri: str, flavor: std.path.PathFlavor) -> str fails { UriError } {
     let parsed: std.url.View = try {
         std.url.parse_view(uri)?
     } catch {
@@ -335,7 +340,7 @@ pub fn uri_to_path_in(uri: str, flavor: std.path.PathFlavor) -> str fails { UriE
             if !is_local {
                 fail uri_err("POSIX file:// URI cannot specify a remote host")
             }
-            std.path.normalize_in(std.path.PathFlavor.Posix, decoded)
+            decoded
         },
         std.path.PathFlavor.Windows => {
             if is_local
@@ -358,7 +363,7 @@ pub fn uri_to_path_in(uri: str, flavor: std.path.PathFlavor) -> str fails { UriE
                 } catch {
                     std.Malformed { .. } => fail uri_err("invalid UTF-8 in Windows file:// URI"),
                 }
-                return std.path.normalize_in(std.path.PathFlavor.Windows, drive_path)
+                return drive_path
             }
             let unc: str = if is_local {
                 move decoded
@@ -370,7 +375,7 @@ pub fn uri_to_path_in(uri: str, flavor: std.path.PathFlavor) -> str fails { UriE
                 && wp.kind is .Unc
                 && std.path.win_prefix_is_complete(unc, wp)
             {
-                return std.path.normalize_in(std.path.PathFlavor.Windows, unc)
+                return unc
             }
             fail uri_err("Windows file:// URI path must be drive-absolute or UNC")
         },

@@ -64,6 +64,7 @@ priv fn null_reply(move action: LspAction) -> LspReply {
             batch: [PublishDiagnosticsParams { uri, version: .None, diagnostics: [] }],
             active_uris: .None,
         },
+        .Formatting { id, token, .. } => .Formatting { id, result: [], token },
         .Hover { id, token, .. } => .Hover { id, result: .None, token },
         .Definition { id, token, .. } | .TypeDefinition { id, token, .. } =>
             .Definition { id, result: .None, token },
@@ -172,6 +173,7 @@ priv fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) ->
                 token,
             }
         },
+        LspAction.Formatting { id, token, .. } => LspReply.Formatting { id, result: [], token },
         LspAction.WorkspaceSymbols { id, token, .. } => LspReply.WorkspaceSymbols { id, result: [], token },
         other => null_reply(move other),
     }
@@ -180,6 +182,7 @@ priv fn RecordingHost.handle(mut host: RecordingHost, move action: LspAction) ->
 priv fn lsp_test_action_token(ev: LspEvent) -> u64 {
     match ev {
         LspEvent.Action { action } => match action {
+            LspAction.Formatting { token, .. } => token,
             LspAction.Hover { token, .. } => token,
             LspAction.Definition { token, .. } | LspAction.TypeDefinition { token, .. } => token,
             .PrepareCallHierarchy { token, .. } | .IncomingCalls { token, .. }
