@@ -9,10 +9,11 @@ Capability-free, swappable cryptography interface (`caps: []`, no FFI) built aro
 ## Wiring and capabilities
 
 `crypto.Crypto` declares **no `default` layer** and is **not** included in `std.sys.Host`.
-Callers must explicitly choose a backend at an entry point or test:
+Callers must explicitly choose a backend at an entry point or test. To use [AWS-LC](awslc/),
+add `Dep { name: "crypto.awslc", allow_ffi: true }` alongside the `crypto` dependency.
 
 ```blood
-provide { crypto.Unaudited } {
+provide { crypto.awslc.Sys, crypto.awslc.Live } {
     let tag = crypto.hmac.sha256(b"key", b"message")?
 }
 ```
@@ -39,7 +40,7 @@ BLAKE2) and low-level primitives that do not need backend swapping.
 | `crypto.pbkdf2` | `sha256`, `sha256_into` | RFC 8018 PBKDF2-HMAC-SHA-256 |
 | `crypto.argon2` | `Variant`, `Params`, `hash`, `hash_into` | RFC 9106 Argon2 (v0x13) |
 | `crypto.ed25519` | `SecretKey`, `PublicKey`, `Signature` | RFC 8032; `SecretKey` is linear |
-| `crypto.aes_ctr` | `xor_into` | AES-256-CTR with a 16-byte initial counter, supported by `crypto.openssl.Live` |
+| `crypto.aes_ctr` | `xor_into` | AES-256-CTR with a 16-byte initial counter, supported by `crypto.awslc.Live` |
 | `crypto.aes_gcm` | `Key`, `Nonce` | AES-128/256-GCM (96-bit nonce, 128-bit tag) |
 
 Use CTR only for formats that provide authentication separately. Verify the record's tag before
