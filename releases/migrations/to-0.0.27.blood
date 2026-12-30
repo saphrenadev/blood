@@ -4,6 +4,9 @@
 // `.Note` entries because fields are not top-level items.
 //
 // Other wire/behavioral changes without a single-symbol rewrite (for UPGRADE.md):
+// - `std.Vec.filled`, `std.NonEmptyVec.filled`, `std.arena.Arena.filled` and
+//   `std.buf.filled` require `T: std.Clone` to repeat a value. For non-cloneable
+//   elements, construct each value separately with `std.Vec.from_fn`.
 // - Hosts matching `blood.lsp.LspAction` must handle `TypeDefinition` (reply with
 //   `Definition`), `PrepareCallHierarchy`, `IncomingCalls`, and `OutgoingCalls`.
 //   The last three have matching `blood.lsp.LspReply` variants.
