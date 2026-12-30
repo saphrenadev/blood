@@ -46,7 +46,7 @@ For example, this assignment needs only one break.
 
 ## Checking the source formatter
 
-Run the CI selection, then sweep native seeds and fuzz the layout stack in the VM.
+Run the formatter tests, then sweep native seeds and fuzz the layout stack in the VM.
 
 ```sh
 blood test compiler/{drive,lsp,print}/format_tests.blood compiler/print/format/*_tests.blood
