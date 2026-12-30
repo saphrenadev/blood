@@ -258,6 +258,27 @@ pub layer Live: crypto.Crypto needs { Sys } {
         out
     }
 
+    fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] fails { crypto.Error } {
+        // RFC 5869 section 2.2 defines Extract as HMAC(salt, IKM).
+        let prk: [u8; 32] = [0u8; 32]
+        run_hmac(ctx, HMAC_SHA256, salt, ikm, mut prk)?
+        prk
+    }
+
+    fn hkdf_sha256_expand_into(prk: [u8], info: [u8], mut out: [u8]) fails { crypto.Error } {
+        if prk.len() < 32 { fail crypto.Error.InvalidKeyLength }
+        if out.len() > std.crypto.HKDF_SHA256_MAX_LEN { fail crypto.Error.InvalidOutputLength }
+        check_hmac_key_len(prk.len())?
+        // The OpenSSL 3.0 EVP_KDF-HKDF interface guarantees up to 1024 bytes of info.
+        if info.len() > 1024 { fail crypto.Error.InputTooLong }
+        let h = require_ctx(ctx)?
+        if out.is_empty() { return }
+        if Sys.hkdf_sha256_expand(h, prk, info, mut out) != STATUS_OK {
+            std.mem.volatile_zero(mut out)
+            fail crypto.Error.Backend
+        }
+    }
+
     fn pbkdf2_sha256_into(
         password: [u8],
         salt: [u8],

@@ -38,7 +38,7 @@ pub enum Error {
 /// Shareable cryptographic backend service with no `default` layer (not in `std.sys.Host`).
 ///
 /// Callers opt into a concrete implementation explicitly via `provide` (for example,
-/// `provide { crypto.Unaudited }`). Prefer the typed wrappers under `crypto.hmac`,
+/// `provide { crypto.Unaudited }`). Prefer the typed wrappers under `crypto.hmac`, `crypto.hkdf`,
 /// `crypto.pbkdf2`, `crypto.argon2`, `crypto.ed25519`, and `crypto.aes_gcm`.
 pub shareable service Crypto {
     /// Computes the 32-byte RFC 2104 HMAC-SHA-256 tag of `data` under `key`.
@@ -49,6 +49,13 @@ pub shareable service Crypto {
 
     /// Computes the 64-byte RFC 2104 HMAC-SHA-512 tag of `data` under `key`.
     fn hmac_sha512(key: [u8], data: [u8]) -> [u8; 64] fails { Error }
+
+    /// Returns the RFC 5869 HKDF-SHA-256 pseudorandom key. An empty salt is allowed.
+    fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] fails { Error }
+
+    /// Expands a pseudorandom key of at least 32 bytes into at most 255 * 32 bytes.
+    /// Fails with `InvalidKeyLength` or `InvalidOutputLength` before writing on invalid lengths.
+    fn hkdf_sha256_expand_into(prk: [u8], info: [u8], mut out: [u8]) fails { Error }
 
     /// Derives `out.len()` bytes of RFC 8018 section 5.2 PBKDF2-HMAC-SHA-256 into `out`.
     ///

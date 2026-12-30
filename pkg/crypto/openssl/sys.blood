@@ -39,7 +39,7 @@ priv struct Context {
     priv raw: u64,
 }
 
-/// Narrow `extern service` binding the exact 9 `blood_crypto_*` C symbols from `crypto_shim.c`.
+/// Narrow `extern service` binding only the `blood_crypto_*` C symbols from `crypto_shim.c`.
 ///
 /// All operations are private to `crypto.openssl`. Wire
 /// `provide { crypto.openssl.Sys, crypto.openssl.Live }` at an authorized root on Linux with
@@ -55,6 +55,13 @@ pub shareable extern service Sys {
         data: [u8],
         mut out: [u8],
     ) -> i32 = "blood_crypto_hmac"
+
+    priv fn hkdf_sha256_expand(
+        ctx: Context,
+        prk: [u8],
+        info: [u8],
+        mut out: [u8],
+    ) -> i32 = "blood_crypto_hkdf_sha256_expand"
 
     priv fn pbkdf2_sha256(
         ctx: Context,

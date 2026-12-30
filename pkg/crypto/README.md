@@ -35,6 +35,7 @@ BLAKE2) and low-level primitives that do not need backend swapping.
 | --- | --- | --- |
 | `crypto` | `Crypto`, `Unaudited`, `Error` | Shareable service, opt-in layer, flat error enum |
 | `crypto.hmac` | `sha256`, `sha384`, `sha512` | RFC 2104 HMAC returning fixed-size arrays |
+| `crypto.hkdf` | `sha256_extract`, `sha256_expand_into` | [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html) with a 32-byte extract result and up to 8160 bytes of output |
 | `crypto.pbkdf2` | `sha256`, `sha256_into` | RFC 8018 PBKDF2-HMAC-SHA-256 |
 | `crypto.argon2` | `Variant`, `Params`, `hash`, `hash_into` | RFC 9106 Argon2 (v0x13) |
 | `crypto.ed25519` | `SecretKey`, `PublicKey`, `Signature` | RFC 8032; `SecretKey` is linear |

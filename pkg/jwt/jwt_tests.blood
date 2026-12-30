@@ -1469,6 +1469,12 @@ priv layer FailingCrypto: crypto.Crypto {
     fn hmac_sha512(_key: [u8], _data: [u8]) -> [u8; 64] fails { crypto.Error } {
         fail crypto.Error.Unsupported
     }
+    fn hkdf_sha256_extract(_salt: [u8], _ikm: [u8]) -> [u8; 32] fails { crypto.Error } {
+        fail crypto.Error.Unsupported
+    }
+    fn hkdf_sha256_expand_into(_prk: [u8], _info: [u8], mut _out: [u8]) fails { crypto.Error } {
+        fail crypto.Error.Unsupported
+    }
     fn pbkdf2_sha256_into(_p: [u8], _s: [u8], _i: u32, mut _o: [u8]) fails { crypto.Error } {
         fail crypto.Error.Unsupported
     }

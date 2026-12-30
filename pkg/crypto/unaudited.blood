@@ -64,6 +64,17 @@ pub layer Unaudited: Crypto {
         std.crypto.hmac_sha512(key, data)
     }
 
+    fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] fails { Error } {
+        std.crypto.hkdf_sha256_extract(salt, ikm)
+    }
+
+    fn hkdf_sha256_expand_into(prk: [u8], info: [u8], mut out: [u8]) fails { Error } {
+        if prk.len() < 32 { fail Error.InvalidKeyLength }
+        std.crypto.hkdf_sha256_expand_into(prk, info, mut out) catch {
+            std.crypto.HkdfError.OutputTooLong => fail Error.InvalidOutputLength,
+        }
+    }
+
     fn pbkdf2_sha256_into(
         password: [u8],
         salt: [u8],

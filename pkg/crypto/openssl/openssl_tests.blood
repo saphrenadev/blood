@@ -167,6 +167,43 @@ test "hmac sha256, sha384, and sha512 match RFC 4231, empty inputs, and Unaudite
 }
 
 @target(os: "linux")
+test "hkdf sha256 matches RFC 5869 A.3 with empty salt and info" {
+    provide { Sys, Live } {
+        let prk = crypto.hkdf.sha256_extract(b"", [0x0bu8; 22])?
+        assert prk == hex_32("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04")?
+        let out: [u8; 43] = [0xa5u8; 43]
+        crypto.hkdf.sha256_expand_into(prk, b"", mut out[0..42])?
+        assert std.enc.hex_str(out[0..42]) == join_hex([
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d",
+            "9d201395faa4b61a96c8",
+        ])
+        assert out[42] == 0xa5u8
+    }
+}
+
+@target(os: "linux")
+test "hkdf sha256 validates OpenSSL bounds and agrees with std at maximum output" {
+    provide { Sys, Live } {
+        let prk = crypto.hkdf.sha256_extract(b"salt", b"input")?
+        assert prk == std.crypto.hkdf_sha256_extract(b"salt", b"input")
+        let info: [u8; 1025] = [1u8; 1025]
+        let out: [u8; 8161] = [0xa5u8; 8161]
+        let bad = try crypto.hkdf.sha256_expand_into(prk[0..31], b"", mut out[0..42])
+        assert bad is .Err(crypto.Error.InvalidKeyLength)
+        let long = try crypto.hkdf.sha256_expand_into(prk, b"", mut out)
+        assert long is .Err(crypto.Error.InvalidOutputLength)
+        let oversized = try crypto.hkdf.sha256_expand_into(prk, info, mut out[0..42])
+        assert oversized is .Err(crypto.Error.InputTooLong)
+        crypto.hkdf.sha256_expand_into(prk, b"", mut out[0..0])?
+        assert out == [0xa5u8; 8161]
+        crypto.hkdf.sha256_expand_into(prk, info[0..1024], mut out[0..8160])?
+        let expected = std.crypto.hkdf_sha256_expand(prk, info[0..1024], 8160)?
+        assert out[0..8160] == expected.view_of()
+        assert out[8160] == 0xa5u8
+    }
+}
+
+@target(os: "linux")
 test "pbkdf2 sha256 matches vectors, empty inputs, Unaudited parity, and rejects bad bounds" {
     let nul_pw: [u8; 9] = [0x70, 0x61, 0x73, 0x73, 0x00, 0x77, 0x6f, 0x72, 0x64]
     let nul_salt: [u8; 5] = [0x73, 0x61, 0x00, 0x6c, 0x74]

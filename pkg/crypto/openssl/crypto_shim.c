@@ -1,7 +1,7 @@
 /*
  * Narrow C11 shim bridging Blood's `pkg/crypto/openssl` to OpenSSL 3.0+ (`libcrypto`).
  *
- * - Exports strictly the 9 `blood_crypto_*` entry points; all helpers are `static`.
+ * - Exports only the declared `blood_crypto_*` entry points. All helpers are `static`.
  * - No global mutable state, no handle table, no lock, and no inline assembly.
  * - Each `blood_crypto_ctx` owns an isolated `OSSL_LIB_CTX` with only the `default` provider
  *   loaded and immutable pre-fetched `EVP_MAC`, `EVP_KDF`, and `EVP_CIPHER` handles.
@@ -61,6 +61,7 @@ typedef struct blood_crypto_ctx {
     OSSL_LIB_CTX *libctx;
     OSSL_PROVIDER *default_prov;
     EVP_MAC *hmac;
+    EVP_KDF *hkdf;
     EVP_KDF *pbkdf2;
     EVP_CIPHER *aes_128_gcm;
     EVP_CIPHER *aes_256_gcm;
@@ -83,6 +84,7 @@ static void destroy_ctx(blood_crypto_ctx *ctx) {
     EVP_CIPHER_free(ctx->aes_256_gcm);
     EVP_CIPHER_free(ctx->aes_128_gcm);
     EVP_KDF_free(ctx->pbkdf2);
+    EVP_KDF_free(ctx->hkdf);
     EVP_MAC_free(ctx->hmac);
     if (ctx->default_prov != NULL) (void)OSSL_PROVIDER_unload(ctx->default_prov);
     ERR_clear_error();
@@ -142,10 +144,11 @@ blood_crypto_ctx *blood_crypto_ctx_new(void) {
     if (ctx->default_prov == NULL) goto fail;
 
     ctx->hmac = EVP_MAC_fetch(ctx->libctx, "HMAC", NULL);
+    ctx->hkdf = EVP_KDF_fetch(ctx->libctx, "HKDF", NULL);
     ctx->pbkdf2 = EVP_KDF_fetch(ctx->libctx, "PBKDF2", NULL);
     ctx->aes_128_gcm = EVP_CIPHER_fetch(ctx->libctx, "AES-128-GCM", NULL);
     ctx->aes_256_gcm = EVP_CIPHER_fetch(ctx->libctx, "AES-256-GCM", NULL);
-    if (ctx->hmac == NULL || ctx->pbkdf2 == NULL ||
+    if (ctx->hmac == NULL || ctx->hkdf == NULL || ctx->pbkdf2 == NULL ||
         ctx->aes_128_gcm == NULL || ctx->aes_256_gcm == NULL) goto fail;
     finish_thread(ctx->libctx);
     return ctx;
@@ -208,6 +211,39 @@ done:
     EVP_MAC_CTX_free(mctx);
     finish_thread(ctx->libctx);
     return rc;
+}
+
+int32_t blood_crypto_hkdf_sha256_expand(
+    const blood_crypto_ctx *ctx,
+    const uint8_t *prk, size_t prk_len,
+    const uint8_t *info, size_t info_len,
+    uint8_t *out, size_t out_len
+) {
+    if (ctx == NULL || ctx->libctx == NULL) return BC_ERR_BACKEND;
+    ERR_clear_error();
+    if (prk == NULL || prk_len < 32u || prk_len > (size_t)INT_MAX ||
+        !valid_buf(info, info_len) || info_len > 1024u ||
+        out == NULL || out_len == 0 || out_len > 255u * 32u) {
+        finish_thread(ctx->libctx);
+        return BC_ERR_BACKEND;
+    }
+
+    EVP_KDF_CTX *kctx = EVP_KDF_CTX_new(ctx->hkdf);
+    char digest[] = "SHA256";
+    int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
+        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)(uintptr_t)prk, prk_len),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO,
+                                          (void *)(uintptr_t)nonnull_ptr(info, info_len), info_len),
+        OSSL_PARAM_construct_end(),
+    };
+    int ok = kctx != NULL && EVP_KDF_derive(kctx, out, out_len, params) == 1;
+    if (!ok) cleanse_opt(out, out_len);
+    EVP_KDF_CTX_free(kctx);
+    finish_thread(ctx->libctx);
+    return ok ? BC_OK : BC_ERR_BACKEND;
 }
 
 int32_t blood_crypto_pbkdf2_sha256(

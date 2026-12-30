@@ -14,9 +14,9 @@ Linux-only OpenSSL 3.0+ (`libcrypto`) backend for [`crypto.Crypto`](../) (`pkg/c
   (`-std=c11 -Wall -Wextra -O2`) and linking `-lcrypto` (for example `libssl-dev` on Debian/Ubuntu,
   OpenSSL 3.0 or newer, built with `OPENSSL_THREADS`, enforced at compile time in
   `crypto_shim.c`). There are no `macos` or `windows` `Link` entries.
-- **Capabilities and trust boundary:** `crypto.openssl` declares `caps: []` (all 10 `crypto.Crypto`
+- **Capabilities and trust boundary:** `crypto.openssl` declares `caps: []` (all `crypto.Crypto`
   operations are deterministic; `test_caps: [.Scheduler]` is used only by its own concurrency test),
-  uses zero `std.Unsafe`, and restricts `ffi.symbols` to the 9 `blood_crypto_*` functions. All raw
+  uses zero `std.Unsafe`, and restricts `ffi.symbols` to the listed `blood_crypto_*` functions. All raw
   operations on `Sys` are `priv fn`. Linking this package executes trusted native C code from
   `crypto_shim.c` and `libcrypto` with host process privileges; Blood does not sandbox foreign code.
 
@@ -55,7 +55,7 @@ provide { crypto.openssl.Sys, crypto.openssl.Live } {
   initialized OpenSSL, that earlier initialization stands).
 - **Per-`provide` isolation:** each `provide` scope allocates its own `OSSL_LIB_CTX` (without
   calling `OSSL_LIB_CTX_load_config`), loads only the `default` provider, and pre-fetches `HMAC`,
-  `PBKDF2`, `AES-128-GCM`, and `AES-256-GCM`. If context creation fails, `Live` does not trap;
+  `HKDF`, `PBKDF2`, `AES-128-GCM`, and `AES-256-GCM`. If context creation fails, `Live` does not trap;
   every OpenSSL-backed operation fails closed after input validation (`crypto.Error.Backend`, or
   `false` for `ed25519_verify`).
 - **Concurrency and teardown:** `Live` holds the immutable, thread-safe context handle in an
@@ -73,6 +73,8 @@ provide { crypto.openssl.Sys, crypto.openssl.Live } {
 | Operation | OpenSSL 3 API | Notes |
 | --- | --- | --- |
 | `hmac_sha{256,384,512}` | `EVP_MAC` (`HMAC`) | Empty key and data supported; key `<= INT_MAX` |
+| `hkdf_sha256_extract` | `EVP_MAC` (`HMAC`) | Empty salt allowed, salt `<= INT_MAX` |
+| `hkdf_sha256_expand_into` | [`EVP_KDF` (`HKDF`, expand only)](https://docs.openssl.org/3.0/man7/EVP_KDF-HKDF/) | 32 through `INT_MAX` key bytes, up to 1024 info bytes and 8160 output bytes |
 | `pbkdf2_sha256_into` | `EVP_KDF` (`PBKDF2`) | `PKCS5 = 1`; pass, salt, out `<= INT_MAX` |
 | `argon2_hash_into` | None | Always fails `crypto.Error.Unsupported` |
 | `ed25519_{public_key,sign,verify}` | `EVP_PKEY` / `EVP_Digest*` | See strictness table below |

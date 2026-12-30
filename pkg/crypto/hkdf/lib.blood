@@ -1,0 +1,21 @@
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+///
+/// RFC 5869 HKDF-SHA-256 over the selected `crypto.Crypto` backend.
+namespace crypto.hkdf
+
+/// Extracts a 32-byte pseudorandom key from input key material. Use an empty slice for no salt.
+@inline
+pub fn sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { crypto.Error } {
+    crypto.Crypto.hkdf_sha256_extract(salt, ikm)?
+}
+
+/// Expands a pseudorandom key of at least 32 bytes using the caller's context `info`.
+/// The output length may range from zero through `std.crypto.HKDF_SHA256_MAX_LEN` (8160).
+@inline
+pub fn sha256_expand_into(
+    prk: [u8],
+    info: [u8],
+    mut out: [u8],
+) needs { crypto.Crypto } fails { crypto.Error } {
+    crypto.Crypto.hkdf_sha256_expand_into(prk, info, mut out)?
+}
