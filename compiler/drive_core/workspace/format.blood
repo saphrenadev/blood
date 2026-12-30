@@ -45,10 +45,6 @@ pub fn format_name(path: Option<str>, src: str) -> str {
     }
 }
 
-pub fn format_file(path: str, src: str) -> str fails { blood.Rejected } {
-    format_input(std.path.file_name(path) ?? "", src)?
-}
-
 pub fn format_input(name: str, src: str) -> str fails { blood.Rejected } {
     if src.len() > blood.print.FORMAT_MAX_BYTES {
         fail blood.parse_gap(0, "source exceeds format byte limit")

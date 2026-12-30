@@ -27,7 +27,7 @@ test "lsp formatting uses unsaved text and the original UTF-16 or UTF-8 range" {
         let edits = request_edits(mut s)?
         assert edits.len() == 1
         assert edits[0].new_text ==
-            blood.drive_core.format_file("a.blood", src)?
+            blood.drive_core.format_input("a.blood", src)?
         assert edits[0].new_text == "fn f() {\r\n    call(1, 2)\r\n} // 🩸\r\n"
         assert edits[0].range.start == Position { line: 0, character: 0 }
         assert edits[0].range.end ==
@@ -183,7 +183,7 @@ test "whole and range formatting respect parser decisions in unsaved expressions
     ]
     {
         let src = "fn f(){$expr}"
-        let want = blood.drive_core.format_file("a.blood", src)?
+        let want = blood.drive_core.format_input("a.blood", src)?
         let doc = OpenDoc {
             uri: "file:///w/a.blood",
             language_id: "blood",
@@ -217,7 +217,7 @@ test "formatting uses the same record margin for whole documents and ranges" {
             index: LineIndex.build(src),
         }
         let pos = Position { line: 0, character: 10 }
-        let want = blood.drive_core.format_file("a.blood", src)?
+        let want = blood.drive_core.format_input("a.blood", src)?
         assert want.contains("Point {\n") == (n == 50)
         for selection in [
             Option<Range>.None,
@@ -379,7 +379,7 @@ test "format ranges separate the last declaration from a trailing empty namespac
             edits[0].new_text,
             .Utf16,
         ) ==
-            blood.drive_core.format_file("a.blood", src)?
+            blood.drive_core.format_input("a.blood", src)?
     }
 }
 
