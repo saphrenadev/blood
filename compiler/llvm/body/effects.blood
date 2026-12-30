@@ -196,7 +196,7 @@ priv fn fn_memory_class_in(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi
     if !(steps is StepCount.Off) { return FnMemory.Impure }
     // A `@scrub` definition writes the stack below its caller: a call to one is never dropped
     // or merged as a pure read.
-    if f.scrub { return FnMemory.Impure }
+    if !(f.scrub is .Off) { return FnMemory.Impure }
     if abi.ret is RetAbi.Sret { return FnMemory.Impure }
     for p in abi.params {
         match p {

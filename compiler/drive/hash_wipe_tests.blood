@@ -16,7 +16,7 @@ pub fn main() -> u8 {
 
 /// Returns the text of the `define hidden` or `define internal` LLVM IR function whose header line
 /// contains `sym`, skipping `available_externally`, `weak`, `linkonce`, `private`, and `.cold.`.
-priv fn hash_wipe_find_fn(ir: str, sym: str) -> Option<str> {
+priv fn hash_wipe_find_fn(ir: str, sym: str, wrapper: bool = false) -> Option<str> {
     let at: u64 = 0
     while at < ir.len() {
         let start = std.text.find_from(ir, "define ", at) catch { NotFound => return .None }
@@ -27,7 +27,12 @@ priv fn hash_wipe_find_fn(ir: str, sym: str) -> Option<str> {
             && header.contains(sym)
             && !header.contains(".cold.") {
             let end = std.text.find_from(ir, "\n}", nl) catch { NotFound => return .None }
-            return .Some(ir[start..end + 2].clone())
+            // Inspect the implementation for existing wipe counts. The wrapper
+            // calls a function of the same name with a .scrub suffix.
+            let body = ir[start..end + 2]
+            if wrapper || header.contains(".scrub") || !body.contains(".scrub") {
+                return .Some(body.clone())
+            }
         }
         at = nl + 1
     }
@@ -415,6 +420,16 @@ test "blake3 keyed 4-chunk and collapse paths keep homing and retain wipes at -O
             }
         }
         assert shard_paths.len() > 0
+        for sym in [
+            r"std.hash.blake3_keyed$", r"std.hash.hash_multi_chunk_keyed$",
+            r"std.hash.hash_single_chunk$", r"std.hash.compress_partial_chunk$",
+            r"std.hash.Blake3.update$", r"std.hash.Blake3.finish$", r"std.hash.root_into$",
+        ] {
+            let .Some(wrapper) = hash_wipe_find_fn(raw_ir, sym, true) else { assert false; return }
+            assert wrapper.contains("zero-call-used-regs") && wrapper.contains(".scrub")
+            let .Some(body) = hash_wipe_find_fn(raw_ir, sym) else { assert false; return }
+            assert body.contains("llvm.stacksave")
+        }
 
         // Raw IR: alwaysinline wipe and cross-shard x4/x8 helpers (so multi-shard builds such as an
         // all-modes `cdylib` mirror and inline them into `compress_{4,8}chunks_x{4,8}_blocks`),

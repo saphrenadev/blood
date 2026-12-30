@@ -299,7 +299,7 @@ pub struct FnHeader {
     inline_never: bool = false
     /// `DefFn.scrub`: the frame and caller-saved registers are wiped on return. `inline_never`
     /// is set beside it, so no stage splices the body into a caller.
-    scrub: bool = false
+    scrub: compiler.ScrubPolicy = .Off
     needs: Vec<blood.SlotPath> = []
     fails: Vec<blood.SlotPath> = []
     budget: Option<blood.DefBudget> = Option<blood.DefBudget>.None

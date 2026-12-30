@@ -136,7 +136,7 @@ priv fn impl_op_state(
     s.b.g.header.inline_hint = inline_hint
     s.b.g.header.cold = cold
     s.b.g.header.inline_never = inline_never
-    s.b.g.header.scrub = scrub
+    s.b.g.header.scrub = if scrub { .Required } else { .Off }
     s.b.g.header.target_features = target_features
     s.b.g.header.budget = fn_budget
     let self_ty = match saved_own.node { blood.SigNode.Impl { self_ty, .. } => import_inst(op_ctx, mut s, saved_own.types, empty, self_ty, own_subst(), at)?, _ => fail missing(at, blood.Construct.Malformed) }

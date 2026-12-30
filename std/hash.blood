@@ -1378,6 +1378,10 @@ pub fn std.hash.Blake3.reset(mut h: std.hash.Blake3) {
 /// more than once is safe. One-shot `blake3_keyed`, `blake3_derive_key`, and
 /// `blake3_derive_key_from_cv` wipe their local `Blake3`/key state before returning (best-effort
 /// for CPU registers and backend spill slots).
+///
+/// On x86-64 and arm64 Unix, Blood also scrubs selected BLAKE3 stack frames and
+/// caller-saved registers on return. This includes shared streaming methods even
+/// in unkeyed mode. Callers still need to wipe their own keys and streaming state.
 pub fn std.hash.Blake3.volatile_zero(mut h: std.hash.Blake3) {
     std.mem.volatile_zero(mut h.block)
     blake3_wipe_words(mut h.key)

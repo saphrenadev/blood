@@ -726,7 +726,7 @@ priv fn check_pending_single(
             s.b.g.header.inline_hint = func.inline_hint
             s.b.g.header.cold = func.cold
             s.b.g.header.inline_never = func.inline_never || func.scrub
-            s.b.g.header.scrub = func.scrub
+            s.b.g.header.scrub = if func.scrub { .Required } else { .Off }
             s.b.g.header.target_features = func.target_features
             s.b.g.header.export_name = func.export_name.clone()
             s.b.g.header.target_mask = func.target_mask
@@ -735,6 +735,12 @@ priv fn check_pending_single(
             if provide_platform_home(ctx) && provide_env_trust(ctx) is .Some(.Std)
                 && !(ctx.pkg is .Some(pkg) && pkg.is_external)
             {
+                // The bootstrap compiler must still parse std/hash.blood. Use
+                // the trusted declaration name before lowering to target code.
+                if !func.scrub && native_hash_scrub(ctx.home) {
+                    s.b.g.header.scrub = .Native
+                    s.b.g.header.inline_never = true
+                }
                 if compiler.ForkHelper.from_symbol(ctx.home) is .Some(kind) {
                     s.b.g.header.fork_role = .Helper { kind }
                 } else if params.len() >= 1 && ctx.home == "std.tasks.fiber_spawn" {
@@ -923,4 +929,13 @@ pub fn stage_hole_diags(mut s: State) -> Vec<blood.Diag> fails { blood.Unsupport
         out.push(blood.Diag { code: blood.Code.TypedHole, site: blood.Site.Expr { id: h.expr }, args })
     }
     out
+}
+
+priv fn native_hash_scrub(home: str) -> bool {
+    match home {
+        "std.hash.blake3_keyed" | "std.hash.hash_single_chunk" | "std.hash.hash_multi_chunk_keyed"
+        | "std.hash.compress_partial_chunk" | "std.hash.root_into" | "std.hash.Blake3.keyed"
+        | "std.hash.Blake3.update" | "std.hash.Blake3.finish" => true
+        _ => false
+    }
 }

@@ -150,7 +150,10 @@ priv fn takes_buf_place_in(f: BirFunction, m: BirModule, memo: AbiMemo, abi: FnA
 /// How `f`'s definition is written under `@scrub` ([[FrameScrub]]). The wrapper reads the stack
 /// pointer and writes 8-byte words on native targets. Refuse inline copies.
 priv fn frame_scrub(f: BirFunction, target: LlvmTarget, attrs: TargetCpuAttrs, linkage: IrLinkage) -> FrameScrub fails { BodyGap } {
-    if !f.scrub { return FrameScrub.Off }
+    if f.scrub is .Off { return FrameScrub.Off }
+    if f.scrub is .Native && (target_is_wasm(target) || target is .X86_64Windows | .Aarch64Windows) {
+        return FrameScrub.Off
+    }
     if target is .X86_64Windows | .Aarch64Windows { fail BodyGap { reason: "@scrub is not available on this target: Windows register preservation differs" } }
     if !(target_ptr_width(target) is PtrWidth.B64) { fail BodyGap { reason: "@scrub is not available on this target: it needs a 64-bit native stack" } }
     if linkage is IrLinkage.AvailableExternally { fail BodyGap { reason: "a @scrub function cannot be copied into another unit for inlining" } }

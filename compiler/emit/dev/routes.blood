@@ -76,7 +76,7 @@ priv fn dev_op_route_gap(f: compiler.BirFunction) -> Option<str> {
 priv fn dev_route_gap(f: compiler.BirFunction) -> Option<str> {
     // A signal handler may run it: LLVM lowers its traps to `llvm.trap()` and its entry `hidden`.
     if f.signal_safe { return .Some(DEV_SIGNAL_SAFE_GAP) }
-    if f.scrub { return .Some("a @scrub function lowers through LLVM") }
+    if !(f.scrub is .Off) { return .Some("a @scrub function lowers through LLVM") }
     dev_op_route_gap(f)
 }
 

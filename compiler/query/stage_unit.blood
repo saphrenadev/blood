@@ -560,7 +560,7 @@ fn release_unit_stamp_only(
 /// target features, and conflicting inline or cold marks. A Release unit still lowers and
 /// verifies its input for these.
 fn release_verifies(f: compiler.BirFunction) -> bool {
-    f.export_name is .Some || f.target_features != 0u16 || (f.always_inline && f.inline_hint) || ((f.always_inline || f.inline_hint) && f.cold) || (f.inline_never && (f.always_inline || f.inline_hint || f.cold)) || f.scrub
+    f.export_name is .Some || f.target_features != 0u16 || (f.always_inline && f.inline_hint) || ((f.always_inline || f.inline_hint) && f.cold) || (f.inline_never && (f.always_inline || f.inline_hint || f.cold)) || !(f.scrub is .Off)
 }
 
 /// The directory contains witnesses only. Unit bodies are addressed by

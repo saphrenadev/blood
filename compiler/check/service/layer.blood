@@ -342,7 +342,7 @@ priv fn layer_op_state(
     s.b.g.header.inline_hint = inline_hint
     s.b.g.header.cold = cold
     s.b.g.header.inline_never = inline_never
-    s.b.g.header.scrub = scrub
+    s.b.g.header.scrub = if scrub { .Required } else { .Off }
     s.b.g.header.target_features = target_features
     s.b.g.header.needs = layer_needs.clone()
     s.b.g.header.budget = fn_budget
