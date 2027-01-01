@@ -26,7 +26,8 @@ files=(
 )
 for file in "${files[@]}"; do test -s "$file"; done
 blood --all-errors test --timeout 240 "${files[@]}"
-BASE_REF="$TIP" "$RUNNER_TEMP/bdev" kaizen --strict
+# Migration notes apply to newly imported commits, not historic fork patches.
+BASE_REF="$GITHUB_SHA" "$RUNNER_TEMP/bdev" kaizen --strict
 BLOOD_STD_STORE="$bin/std-store" "$RUNNER_TEMP/bdev" ci ratchet-diff --base "$TIP" --ratchet lint --scope std --scope compiler --include-advice
 "$RUNNER_TEMP/blood-new" fmt --print-config
 "$RUNNER_TEMP/blood-new" --db "$RUNNER_TEMP/new-db" test --release --engine native std/hash_tests.blood -k blake3
