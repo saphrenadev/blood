@@ -140,7 +140,7 @@ priv fn attach_comments(
 priv fn choose_gap(
     rule: Gap,
     requested: bool,
-    space: bool,
+    flat: Whitespace,
     original: Whitespace,
 ) -> Whitespace
     ensures { result => !(rule is .Forbidden) || result is .Tight | .Space }
@@ -148,7 +148,7 @@ priv fn choose_gap(
 {
     if rule is .Hard || rule is .Soft && requested {
         if original is .Blank { .Blank } else { .Line }
-    } else if space {
+    } else if flat is .Space {
         .Space
     } else {
         .Tight

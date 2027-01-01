@@ -14,7 +14,7 @@ priv struct K2RenameSource {
     destination: str
 }
 
-priv fn k2_rename_source(mut owner: blood.store_v2.Session, q: blood.query.QueryRequest, arg: str)
+priv fn test_rename_source(mut owner: blood.store_v2.Session, q: blood.query.QueryRequest, arg: str)
     -> K2RenameSource needs { std.sys.Fs } fails { HostRefusal }
 {
     let bad = HostRefusal { text: "--rename-test expects HEAD/ID=NEW_NAME from a previous JSON test receipt" }
@@ -27,10 +27,10 @@ priv fn k2_rename_source(mut owner: blood.store_v2.Session, q: blood.query.Query
     }
     let decls = k2_prior_decls(owner, q.cache_dir, q) ?? fail HostRefusal { text: "--rename-test requires the previous declaration catalog" }
     let roots = k2_roots(mut owner, decls, .Default)?
-    k2_rename_validate(roots.view_of(), id, pair.after)?
+    test_rename_validate(roots.view_of(), id, pair.after)?
 }
 
-priv fn k2_rename_validate(roots: [K2TestRoot], id: blood_core.DefId, destination: str)
+priv fn test_rename_validate(roots: [K2TestRoot], id: blood_core.DefId, destination: str)
     -> K2RenameSource fails { HostRefusal }
 {
     let old: Option<K2TestRoot> = .None
@@ -43,7 +43,7 @@ priv fn k2_rename_validate(roots: [K2TestRoot], id: blood_core.DefId, destinatio
     K2RenameSource { old: source, destination: destination.clone() }
 }
 
-priv fn k2_rename_destination(source: K2RenameSource, roots: [K2TestRoot]) -> K2Rename fails { HostRefusal } {
+priv fn test_rename_destination(source: K2RenameSource, roots: [K2TestRoot]) -> K2Rename fails { HostRefusal } {
     let found: Option<K2Rename> = .None
     for root in roots {
         if root.dependency || root.pkg != source.old.pkg { continue }

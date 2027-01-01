@@ -8313,16 +8313,16 @@ test "explicit rename requires a retired workspace test and a free destination i
     let before = [old.clone()]
     let after = [new.clone()]
     let both = [old.clone(), new.clone()]
-    let source = k2_rename_validate(before, old.id, new.name)?
-    let mapping = k2_rename_destination(source, after)?
+    let source = test_rename_validate(before, old.id, new.name)?
+    let mapping = test_rename_destination(source, after)?
     assert mapping.old_id == k2_def_id_text(old.id) && mapping.new_id == k2_def_id_text(new.id)
     assert mapping.old_name == old.name && mapping.new_name == new.name
-    assert (try k2_rename_validate(before, new.id, new.name)).is_err()
-    assert (try k2_rename_validate(both, old.id, new.name)).is_err()
-    assert (try k2_rename_destination(source, both)).is_err()
+    assert (try test_rename_validate(before, new.id, new.name)).is_err()
+    assert (try test_rename_validate(both, old.id, new.name)).is_err()
+    assert (try test_rename_destination(source, both)).is_err()
     after[0].pkg = "other"
-    assert (try k2_rename_destination(source, after)).is_err()
+    assert (try test_rename_destination(source, after)).is_err()
     after[0].pkg = old.pkg.clone()
     after[0].kind = .Definition
-    assert (try k2_rename_destination(source, after)).is_err()
+    assert (try test_rename_destination(source, after)).is_err()
 }

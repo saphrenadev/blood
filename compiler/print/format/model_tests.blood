@@ -91,7 +91,7 @@ priv fn transition(
             } else {
                 rule
             }
-            let result = choose_gap(input, requested, true, .Tight)
+            let result = choose_gap(input, requested, .Space, .Tight)
             let line = match rule {
                 .Hard => true,
                 .Forbidden => false,
@@ -232,7 +232,7 @@ test "format gaps preserve blank lines only at selected breaks" {
                     } else {
                         Whitespace.Line
                     }
-                    assert choose_gap(rule, requested, space, original) ==
+                    assert choose_gap(rule, requested, flat, original) ==
                         (if split { broken } else { flat })
                 }
             }

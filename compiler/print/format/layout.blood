@@ -134,7 +134,7 @@ priv fn resolve_layout(
         let before = if t.kind is .End || i == 0 && node.original is .Tight {
             node.original
         } else {
-            choose_gap(node.gap, cur.plan[i].line, node.space, node.original)
+            choose_gap(node.gap, cur.plan[i].line, if node.space { .Space } else { .Tight }, node.original)
         }
         if t.kind is .End {
             out.ops.push(Placement { span: t.span, before })

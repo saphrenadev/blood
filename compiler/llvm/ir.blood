@@ -151,7 +151,17 @@ priv fn scrub_ret_in_vector(ty: str) -> bool {
 /// `zmm16` to `zmm31` and the masks `k0` to `k7`, and in a build without AVX the upper halves. A mask
 /// is worth clearing: libc's `memcmp` leaves in one which bytes of a guess were right. On arm64 the upper halves of `v8` to `v15`, which belong to no one (the
 /// lower halves are the caller's); the backend clears the rest.
-priv fn push_scrub_vregs(mut out: str, avx: bool, wide: bool, in_vector: bool) {
+priv fn push_scrub_vregs(mut out: str, d: IrFnDef, ty: str) {
+    let (avx, avx512) = match d.scrub {
+        .Off => return
+        .WipeArm64 => {
+            out.push("  call void asm sideeffect \"mov v8.d[1], xzr\\0Amov v9.d[1], xzr\\0Amov v10.d[1], xzr\\0Amov v11.d[1], xzr\\0Amov v12.d[1], xzr\\0Amov v13.d[1], xzr\\0Amov v14.d[1], xzr\\0Amov v15.d[1], xzr\", \"\"()\n")
+            return
+        }
+        .WipeX64 { avx, avx512 } => (avx, avx512)
+    }
+    let wide = avx512 || scrub_body_calls(d.body)
+    let in_vector = scrub_ret_in_vector(ty)
     if !wide {
         if !in_vector { out.push("  call void asm sideeffect \""); out.push(if avx { SCRUB_AVX } else { SCRUB_SSE }); out.push("\", \"\"()\n") }
         return
@@ -214,11 +224,7 @@ priv fn push_ir_scrub_wrapper(mut out: str, d: IrFnDef) {
     push_scrub_rest(mut out, 16, "<2 x i64> zeroinitializer", 32, "scrub_rest8")
     push_scrub_rest(mut out, 8, "i64 0", 48, "scrub_done")
     out.push("scrub_done:\n")
-    match d.scrub {
-        .Off => {}
-        .WipeArm64 => out.push("  call void asm sideeffect \"mov v8.d[1], xzr\\0Amov v9.d[1], xzr\\0Amov v10.d[1], xzr\\0Amov v11.d[1], xzr\\0Amov v12.d[1], xzr\\0Amov v13.d[1], xzr\\0Amov v14.d[1], xzr\\0Amov v15.d[1], xzr\", \"\"()\n")
-        .WipeX64 { avx, avx512 } => push_scrub_vregs(mut out, avx, avx512 || scrub_body_calls(d.body), scrub_ret_in_vector(ty))
-    }
+    push_scrub_vregs(mut out, d, ty)
     out.push("  ret ")
     if void { out.push("void") } else { out.push(ty); out.push(" %__scrub_ret") }
     out.push("\n}\n")
