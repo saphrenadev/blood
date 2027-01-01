@@ -1,0 +1,126 @@
+name: Sync and test Blood
+on:
+  schedule:
+    - cron: '43 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Update dev after the checks pass
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: sync-blood-dev
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'shardmods/blood' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      tip: ${{ steps.plan.outputs.tip }}
+      tree: ${{ steps.plan.outputs.tree }}
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip=$(git ls-remote --exit-code https://github.com/anomalyco/blood.git refs/heads/dev | cut -f1)
+          echo "tip=$tip" >> "$GITHUB_OUTPUT"
+          git fetch -q --no-tags https://github.com/anomalyco/blood.git "$tip"
+          base=$(git merge-base HEAD "$tip")
+          changed=false
+          if [[ $base != "$tip" ]]; then changed=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Fork $GITHUB_SHA, upstream $tip" >> "$GITHUB_STEP_SUMMARY"
+          bash .github/fork/review.sh "$tip" > "$RUNNER_TEMP/review"
+          if ! git diff --quiet "$base" "$tip" -- .github/workflows .github/fork; then
+            echo "- Upstream automation changed in https://github.com/anomalyco/blood/compare/$base...$tip. Fork workflows and sync scripts stay local." >> "$RUNNER_TEMP/review"
+          fi
+          if [[ -s $RUNNER_TEMP/review ]]; then
+            cat "$RUNNER_TEMP/review" >> "$GITHUB_STEP_SUMMARY"
+            title="Blood sync review $tip"
+            if [[ $(gh issue list --state all --search "$title in:title" --json title --jq '.[].title') != *"$title"* ]]; then
+              gh issue create --title "$title" --body-file "$RUNNER_TEMP/review"
+            fi
+          fi
+          bash .github/fork/candidate.sh "$tip"
+          echo "tree=$(cat "$RUNNER_TEMP/tree")" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify on GPU
+    needs: plan
+    if: needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: blood-sync-${{ github.run_id }}
+    timeout-minutes: 150
+    permissions: {}
+    env:
+      TIP: ${{ needs.plan.outputs.tip }}
+      TREE: ${{ needs.plan.outputs.tree }}
+    steps:
+      - name: Reproduce candidate without repository credentials
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch --quiet --no-tags https://github.com/shardmods/blood.git "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          bash .github/fork/candidate.sh "$TIP"
+          test "$(cat "$RUNNER_TEMP/tree")" = "$TREE"
+          git config user.name blood-sync
+          git config user.email blood-sync@localhost
+          candidate=$(git commit-tree "$TREE" -p "$GITHUB_SHA" -p "$TIP" -m 'Verify upstream merge')
+          git checkout --quiet --detach "$candidate"
+      - name: Build compiler and run patch regressions and lint
+        run: bash .github/fork/verify.sh
+
+  publish:
+    needs: [plan, verify]
+    if: needs.plan.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.apply)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Publish only the tested tree if dev has not moved
+        env:
+          TIP: ${{ needs.plan.outputs.tip }}
+          TREE: ${{ needs.plan.outputs.tree }}
+        run: |
+          set -euo pipefail
+          bash .github/fork/candidate.sh "$TIP"
+          test "$(cat "$RUNNER_TEMP/tree")" = "$TREE"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$TREE" -p "$GITHUB_SHA" -p "$TIP" -m "Merge tested upstream Blood $TIP")
+          test "$(git ls-remote origin refs/heads/dev | cut -f1)" = "$GITHUB_SHA"
+          git push origin "$commit:refs/heads/dev"
+
+  alert:
+    needs: [plan, verify, publish]
+    if: failure() && github.repository == 'shardmods/blood' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title='Blood upstream sync failed'
+          body="Check the [failed run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for merge conflicts, regression failures or a moved branch."
+          id=$(gh issue list --json number,title --limit 100 --jq '.[] | select(.title=="Blood upstream sync failed") | .number' | head -1)
+          if [[ -n $id ]]; then gh issue comment "$id" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
