@@ -300,6 +300,8 @@ class Machine:
         self.pages, self.steps, self.wrote = {}, 0, set()
         with open(path, "rb") as fh:
             elf = ELFFile(fh)
+            self.sizes = {s["st_value"] + BASE: s["st_size"] for s in elf.get_section_by_name(".symtab").iter_symbols()
+                          if s["st_info"]["type"] == "STT_FUNC"}
             self.syms = {s.name: s["st_value"] + BASE for s in elf.get_section_by_name(".symtab").iter_symbols()
                          if s["st_shndx"] != "SHN_UNDEF"}
             tls = None
@@ -474,6 +476,8 @@ class Machine:
         for r, v in zip(("rdi", "rsi", "rdx", "rcx", "r8", "r9"), args):
             put(r, v)
         at = self.syms[name]
+        entry = range(at, at + self.sizes[at])
+        self.returns = []           # registers after each call made by the entry point
         while at != RET:
             if at in self.stubs:
                 at = self.library(self.stubs[at])
@@ -508,12 +512,25 @@ class Machine:
                     if kind not in ("Ijk_Boring", "Ijk_Call", "Ijk_Ret"):
                         raise Unsupported(kind)
                     jump = known(nxt(tmp), "jump target")
+                    if kind == "Ijk_Ret" and (jump in entry or jump == RET):
+                        self.returns.append(list(self.file))
             except Unsupported as x:
                 raise Unsupported(f"{x} (block {at:#x})") from None
             at = jump
         if self.getreg(REG["rsp"], 8) != sp + 8:
             raise Unsupported("unbalanced stack")
         return self.getreg(REG["rax"], 8)
+
+    @staticmethod
+    def registers(file):
+        """General and vector register bytes by name, without VEX's own state."""
+        out = {}
+        for r in ("rax", "rcx", "rdx", "rbx", "rsi", "rdi", "rbp", *(f"r{i}" for i in range(8, 16))):
+            out[r] = file[REG[r]:REG[r] + 8]
+        for i in range(16):
+            at = ARCH.registers[f"ymm{i}"][0]
+            out[f"ymm{i}"] = file[at:at + 32]
+        return out
 
     def library(self, name):
         reg = lambda r: self.getreg(REG[r], 8)

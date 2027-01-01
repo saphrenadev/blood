@@ -6,6 +6,8 @@ stream:LENGTH/SPLIT/OUTPUT. Every message and key byte stays unknown.
 
 Each result also counts the bytes left in memory that hold raw key, raw
 message, or a value computed from them that is not part of the output.
+call= and exit= give the same three counts for registers, after the last
+library call and after the entry point returns.
 --mutate flips N random bits in executed library instructions instead, and
 reports how many of the changed programs the proof rejects.
 """
@@ -68,6 +70,25 @@ def expected(case, key, msg):
     return tuple(spec.keyed(key, msg, olen))
 
 
+def kind(b, public, memo):
+    """What a leftover byte reveals: a raw input name, "derived" or None."""
+    if type(b) is not tuple or b in public:
+        return None
+    if type(b[0]) is not terms.Node:
+        return None if b[0] == "undef" else b[0]
+    return "derived" if terms.atoms_of(b, memo) - {"undef"} else None
+
+
+def in_registers(m, out):
+    """Input-dependent register bytes after the last library call, then at exit."""
+    public, memo = set(out), {}
+    found = []
+    for file in (m.returns[-2] if len(m.returns) > 1 else m.returns[-1], m.returns[-1]):
+        found.append({(r, i): kind(b, public, memo) for r, v in Machine.registers(file).items() for i, b in enumerate(v)
+                      if kind(b, public, memo)})
+    return found
+
+
 def residue(m, out):
     """Input-dependent bytes left outside the caller's buffers, by address."""
     memo, found, public = {}, {}, set(out)
@@ -76,12 +97,9 @@ def residue(m, out):
         if KEY <= at < OUT + (1 << 24):
             continue
         for i, b in enumerate(m.pages[p]):
-            if type(b) is tuple and b not in public:
-                if type(b[0]) is not terms.Node:
-                    if b[0] != "undef":
-                        found[at + i] = b[0]
-                elif terms.atoms_of(b, memo) - {"undef"}:
-                    found[at + i] = "derived"
+            what = kind(b, public, memo)
+            if what:
+                found[at + i] = what
     return found
 
 
@@ -104,6 +122,9 @@ def prove(case, patch=None):
         if terms.evaluate(got, atoms) != bytes(expected(case, k, d)):
             return case, "NORMALIZATION ERROR", 0, {}, time.time() - start
         left = dict(collections.Counter(residue(m, got).values()))
+        for where, regs in zip(("call", "exit"), in_registers(m, got)):
+            for what in regs.values():
+                left[f"{where}-{what}"] = left.get(f"{where}-{what}", 0) + 1
         return case, "ok", m.steps, left, time.time() - start
     except Unsupported as x:
         return case, f"UNSUPPORTED {x}", 0, {}, time.time() - start
@@ -185,7 +206,9 @@ def main():
         steps += count
         if verdict == "ok":
             print("ok", *case, f"instructions={count}",
-                  *(f"{x}={left.get(x, 0)}" for x in ("key", "msg", "derived")), f"{took:.1f}s", flush=True)
+                  *(f"{x}={left.get(x, 0)}" for x in ("key", "msg", "derived")),
+                  *(w + "=" + "/".join(str(left.get(w + "-" + x, 0)) for x in ("key", "msg", "derived"))
+                    for w in ("call", "exit")), f"{took:.1f}s", flush=True)
         else:
             failed += 1
             print("FAIL", *case, verdict, flush=True)
