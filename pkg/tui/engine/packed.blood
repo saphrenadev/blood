@@ -21,9 +21,7 @@ pub const OVERLAY_TOP_RIGHT: u8 = 2u8
 pub const OVERLAY_RIGHT: u8 = 3u8
 pub const OVERLAY_ABS: u8 = 4u8
 
-/// Full non-lock Kitty modifier mask (ignores CapsLock 64 / NumLock 128).
-pub const KEY_MOD_MASK: u8 = 0x3fu8
-pub const KEY_EXTRA_MODS: u8 = KEY_MOD_MASK & ~(terminal.MOD_SHIFT | terminal.MOD_CTRL)
+pub const KEY_EXTRA_MODS: u8 = ui.tokens.KEY_MOD_MASK & ~(terminal.MOD_SHIFT | terminal.MOD_CTRL)
 
 /// Cross-axis alignment packed into the low nibble (`0..3`) of `TuiStyle.align`.
 pub const ALIGN_STRETCH: u8 = 0u8
@@ -157,18 +155,4 @@ pub fn border_insets(code: u8) -> (u8, u8, u8, u8) {
 @inline
 pub fn raw_to_term_style(fg: u32, bg: u32, attr: u16) -> terminal.Style {
     terminal.Style { fg: terminal.unpack_color(fg), bg: terminal.unpack_color(bg), attr: terminal.Attr { bits: attr } }
-}
-
-/// SplitMix64 avalanche mixer shared by `tui.Id.child`, `tui.Id.index`, and `tui`'s scoped auto-`Id`s.
-@inline
-pub fn id_mix(tag: u64, h: u64) -> u64 {
-    let g = std.rand.SPLITMIX_GAMMA
-    std.rand.splitmix_mix((h ^ tag.wrapping_mul(g)).wrapping_add(g))
-}
-
-/// Derives a non-zero child identity hash from `parent_bits` and `local`.
-@inline
-pub fn id_step(parent_bits: u64, local: u64) -> u64 {
-    let bits = tui.engine.id_mix(parent_bits, local)
-    if bits == 0 { 1u64 } else { bits }
 }

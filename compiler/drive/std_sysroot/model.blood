@@ -926,7 +926,7 @@ priv fn open_genesis_with(
     let (pack, raw) = match move preloaded {
         .Some(tables) => (open_genesis_pack(dir, key, mode), Option<StdTables>.Some(move tables))
         .None => if system {
-            provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            provide { std.tasks.Tasks = std.tasks.Tasks.Live } {
                 scope {
                     let job = fork { provide { std.sys.SystemFs } { read_std_tables(dir, emit) } }
                     (open_genesis_pack(dir, key, mode), job.join_ok())
@@ -1810,7 +1810,7 @@ priv fn query_std_overlay_with(
     memo_mode: OverlayMemo = .Retain,
 ) -> Option<Vec<blood_core.EditOp>> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let dir = std.path.parent(location ?? return .None) ?? return .None
-    let backed = owner.owner().generation.value != 0
+    let backed = owner.anchor().log_gen != 0
     if blood.drive_core.env_value_disabled(blood.drive_core.env_text("BLOOD_STD_SNAPSHOT")) ||
         query_std_verify_full() { return .None }
     let selectors: Vec<str> = []

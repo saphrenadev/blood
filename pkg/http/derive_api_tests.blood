@@ -27,40 +27,40 @@ pub enum ApiSort { Asc, Desc }
 
 @derive(http.Query)
 pub struct ApiPage {
-    limit: u64 = 20u64,
-    cursor: Option<str> = .None,
+    pub limit: u64 = 20u64,
+    pub cursor: Option<str> = .None,
 }
 
 @derive(http.Query)
 pub struct ApiLoginForm {
-    user: str,
-    pass: str,
+    pub user: str,
+    pub pass: str,
 }
 
 @derive(std.Json, Eq, Show)
 pub struct ApiTodo {
-    id: u64,
-    title: str,
-    tenant: str,
-    sid: str,
-    limit: u64,
+    pub id: u64,
+    pub title: str,
+    pub tenant: str,
+    pub sid: str,
+    pub limit: u64,
 }
 
 @derive(std.Json)
 pub struct ApiCreateTodo {
-    title: str,
+    pub title: str,
 }
 
 @derive(std.Json)
 pub struct ApiSearchReq {
-    needle: str,
+    pub needle: str,
 }
 
 @derive(std.Json, Eq, Show)
 pub struct ApiHookEcho {
-    sig: str,
-    raw_len: u64,
-    title: str,
+    pub sig: str,
+    pub raw_len: u64,
+    pub title: str,
 }
 
 pub enum ApiTodoErr {
@@ -260,25 +260,24 @@ priv layer ApiRootLive: ApiRoot {
 }
 
 test "derive(http.Api) Hello serves via App, Exchange, TestServer with HEAD and 404/405" {
-    provide { ApiHelloLive, ApiHello.Http.App, http.Exchange.FromApp } {
-        let srv: TestServer = TestServer.new()?
-        let r1 = srv.get("/")
+    provide { ApiHelloLive, ApiHello.Http.App } {
+        let r1 = call_req(TestReq.get("/"))
         assert r1.status == 200u16
         assert r1.body_text()? == "hello"
         assert r1.header("X-Service") == .Some("hello")
 
-        let r2 = srv.get("/health")
+        let r2 = call_req(TestReq.get("/health"))
         assert r2.status == 200u16
         assert r2.body_text()? == "ok"
 
-        let r3 = srv.call(TestReq.head("/health"))
+        let r3 = call_req(TestReq.head("/health"))
         assert r3.status == 200u16
         assert r3.body_text()? == ""
 
-        let r4 = srv.call(TestReq.post("/health"))
+        let r4 = call_req(TestReq.post("/health"))
         assert r4.status == 405u16
 
-        let r5 = srv.get("/nope")
+        let r5 = call_req(TestReq.get("/nope"))
         assert r5.status == 404u16
     }
 
@@ -444,7 +443,7 @@ test "derive(http.Api) Root supports double-mount, hand ApiTable, form, dual raw
 
 @derive(Copy, Eq, Show)
 pub struct ApiRateErr {
-    retry_after: u64,
+    pub retry_after: u64,
 }
 
 impl Status for ApiRateErr {
@@ -538,13 +537,13 @@ priv layer ApiR2ChecksLive: ApiR2Checks {
 }
 
 test "derive(http.Api) R2: Spool clamps to Config.max_body, redacts 400 values, tuple err, wildcard leading /, App param prefix" {
-    provide { ApiR2ChecksLive, ApiR2Checks.Http.App, http.Exchange.FromApp } {
+    provide { ApiR2ChecksLive, ApiR2Checks.Http.App } {
         // Spool max_body=1000 must clamp to Config.max_body=6 while buffered in RAM.
-        let srv: TestServer = TestServer.new(Config { max_body: 6u64 })?
-        assert srv.call(TestReq.post("/big").body_text("123456")).status == 200u16
-        assert srv.call(TestReq.post("/big").body_text("1234567")).status == 413u16
-        assert srv.call(TestReq.post("/pipe-cap").body_text("123456")).status == 200u16
-        assert srv.call(TestReq.post("/pipe-cap").body_text("1234567")).status == 413u16
+        let cfg6 = Config { max_body: 6u64 }
+        assert call_req(TestReq.post("/big").body_text("123456"), cfg6).status == 200u16
+        assert call_req(TestReq.post("/big").body_text("1234567"), cfg6).status == 413u16
+        assert call_req(TestReq.post("/pipe-cap").body_text("123456"), cfg6).status == 200u16
+        assert call_req(TestReq.post("/pipe-cap").body_text("1234567"), cfg6).status == 413u16
 
         // Invalid header/cookie values must NOT be echoed into 400 ProblemDetails.
         let rh = call_req(TestReq.get("/typed").header("X-Num", "SECRET_HDR_99"))
@@ -1341,4 +1340,77 @@ test "derive(http.Api): register and push_endpoints keep constant Let and AST de
     assert ew_expr == es_expr
     assert ew_expr <= 12
     assert b_ew.exprs[ep_wide.id] is .Block { stmts, .. } && stmts.len() == 40
+}
+
+@derive(http.Api)
+pub service ApiBaseCol {
+    @http.get(path: "/items/{base}")
+    fn get_item(base: str, base_self: str) -> str
+
+    @http.get(path: "/raw")
+    fn raw_resp() -> Response
+}
+
+test "derive(http.Api): pure request_<op> and decode_<op> work with zero effects and zeroize" {
+    // Same-origin empty base + param named `base` / `base_self` collision avoidance.
+    let req = ApiBaseCol.Http.request_get_item("", "42", "ok")?
+    assert req.method is .Get
+    assert req.url == "/items/42?base_self=ok"
+    req.zeroize()
+    assert req.url == ""
+    assert req.body is .Empty
+
+    // Absolute base + bad base with query/fragment rejected.
+    let abs = ApiBaseCol.Http.request_get_item("https://api.example.test", "7", "v")?
+    assert abs.url == "https://api.example.test/items/7?base_self=v"
+    assert (try ApiBaseCol.Http.request_get_item("https://api.example.test?x=1", "7", "v"))
+        is .Err(ClientError.Request { kind: .InvalidUrl { .. }, .. })
+
+    // Pure decode_<op>: text, JSON, error status, and infallible raw Response.
+    let ok_resp = ClientResponse {
+        status: 200u16,
+        url: "/items/42",
+        headers: ClientHeaders.new(),
+        body: std.bytes.of_str("hello"),
+    }
+    assert ApiBaseCol.Http.decode_get_item(move ok_resp)? == "hello"
+
+    let err_resp = ClientResponse {
+        status: 404u16,
+        url: "/items/42",
+        headers: ClientHeaders.new(),
+        body: [],
+    }
+    assert (try ApiBaseCol.Http.decode_get_item(move err_resp))
+        is .Err(ClientError.Response { status: 404, kind: .Status, .. })
+
+    let json_resp = ClientResponse {
+        status: 200u16,
+        url: "/more/bad-json",
+        headers: ClientHeaders.new(),
+        body: std.bytes.of_str("{\"title\":\"hi\"}"),
+    }
+    assert ApiClientMore.Http.decode_bad_json(move json_resp)?.title == "hi"
+
+    let raw_in = ClientResponse {
+        status: 418u16,
+        url: "/raw",
+        headers: ClientHeaders.new(),
+        body: std.bytes.of_str("teapot"),
+    }
+    // Infallible (no `?`) and unfiltered for server Response ops.
+    let raw_out = ApiBaseCol.Http.decode_raw_resp(move raw_in)
+    assert raw_out.status == 418u16
+    assert raw_out.body == std.bytes.of_str("teapot")
+
+    // @http.mount: request_<mount> returns mounted base URL; decode_<mount> is infallible identity.
+    assert ApiClientMore.Http.request_inner("https://api.example.test", "sub") == "https://api.example.test/more/inner/sub"
+    let m_in = ClientResponse {
+        status: 204u16,
+        url: "/more/inner/sub",
+        headers: ClientHeaders.new(),
+        body: [],
+    }
+    let m_out = ApiClientMore.Http.decode_inner(move m_in)
+    assert m_out.status == 204u16
 }

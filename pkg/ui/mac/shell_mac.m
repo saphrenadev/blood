@@ -368,7 +368,7 @@ static bool match_scripted_headless(void *ptr, void *ctx) {
     MacShell *cand = (MacShell *)ptr;
     if (!cand->headless) return false;
     pthread_mutex_lock(&cand->mu);
-    bool scripted = !cand->custom_headless;
+    bool scripted = !cand->custom_headless || cand->max_frames > 0;
     pthread_mutex_unlock(&cand->mu);
     return scripted;
 }
@@ -5116,11 +5116,8 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     BORROW_SHELL(s, host);
     if (!s || scale_milli == 0uLL) return 0u;
-    if (scale_milli < 750uLL) scale_milli = 750uLL;
     // Panels resize to their logical content. Document windows zoom in place.
-    if (s->is_panel) {
-        if (scale_milli > 1600uLL) scale_milli = 1600uLL;
-    } else if (scale_milli > 2000uLL) scale_milli = 2000uLL;
+    scale_milli = ui_clamp_scale_milli(scale_milli, s->is_panel);
     float next_ui = (float)scale_milli / 1000.0f;
     if (fabsf(next_ui - s->ui_scale) < 0.0005f) return 1u;
     s->ui_scale = next_ui;

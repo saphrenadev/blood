@@ -1,0 +1,377 @@
+/// Pure-Blood `SeamFrame` little-endian wire codec, inbound event decoders, and
+/// `SeamState` buffer and editor-revision tracker for `pkg/ui/ios`.
+///
+/// Mirrors `pkg/ui/ios/BloodIosAbi.h` (verified by `pkg/ui/ios/seams_tests.blood`).
+/// Menus reuse `ui.Menu`'s v1 wire format (`pkg/ui/menu.blood`), and alerts reuse
+/// `ui.Alert` / `ui.AlertId` with core `ui.EV_ALERT`.
+namespace ui.ios
+
+// --- Blood -> Host request bit ---
+
+/// Request bit asking the host to keep active pointer movement captured by the
+/// current control instead of scrolling (matches `ui.android.REQ_CAPTURE`).
+/// `Surface.requests` keeps bits `8..31` for `editor_bytes << 8`; seam and
+/// effect flags travel in `SeamFrame.flags` instead.
+pub const REQ_CAPTURE: u32 = 64u32
+
+// --- Host -> Blood event kinds ---
+// Range table (disjoint across core, iOS, and Android):
+//   1..=21    core HostEvent kinds (alerts use core `ui.EV_ALERT` = 21)
+//   22..=25   reserved for file-drop events
+//   256..=272 existing iOS / Android mobile events (shared only on exact match)
+//   273..=319 reserved for shared mobile events
+//   320..=383 iOS-only events
+//   384..=447 Android-only events
+
+/// Native editor painted its first visible frame for the field id packed in
+/// `(a, b)` (low/high 32-bit halves), or `0` when hidden, held, or clipped out.
+/// `mods = 0`, no payload. Matches `ui.android.EV_EDITOR_READY`.
+pub const EV_EDITOR_READY: u32 = 269u32
+
+/// Native editor requested focus dismissal for the field id packed in `(a, b)`
+/// (low/high 32-bit halves). `mods = 0`, no payload. Matches
+/// `ui.android.EV_EDITOR_DISMISS`.
+pub const EV_EDITOR_DISMISS: u32 = 270u32
+
+/// Native editor changed text, selection, or IME marked range.
+/// `a = 0`, `b = 0`, `mods = 0`; `data` is an `EditorEdit` payload
+/// (`EDITOR_EDIT_HEADER_BYTES` + UTF-8 text).
+pub const EV_EDITOR_CHANGE: u32 = 320u32
+
+/// Native editor triggered its return key. `(a, b)` holds the field id
+/// (low/high 32-bit halves), `mods` holds the `ReturnKey` wire tag, no payload.
+pub const EV_EDITOR_SUBMIT: u32 = 321u32
+
+/// Native multiline editor reported its measured content height. `(a, b)` holds
+/// the field id (low/high 32-bit halves), `mods` holds height in 1/16 pt, no payload.
+pub const EV_EDITOR_HEIGHT: u32 = 322u32
+
+/// Native editor accessory bar triggered an action. `(a, b)` holds the field id
+/// (low/high 32-bit halves), `mods` holds the `EditorAction` wire tag, no payload.
+pub const EV_EDITOR_ACTION: u32 = 323u32
+
+/// Native scroll proxy updated its offset or phase.
+/// `a = 0`, `b = 0`, `mods = 0`; `data` is a 20-byte `ScrollSync` payload.
+pub const EV_SCROLL_SYNC: u32 = 324u32
+
+/// Safe-area or keyboard insets changed.
+/// `a = 0`, `b = 0`, `mods = 0`; `data` is a 20-byte `ViewportInsets` payload.
+pub const EV_INSETS: u32 = 325u32
+
+/// Interactive edge-swipe back navigation updated. `mods` holds the `NavPhase`
+/// wire tag, `a` holds progress in ten-thousandths (`0..=10000`), `b = 0`, no payload.
+pub const EV_NAV_BACK: u32 = 326u32
+
+/// Presented native sheet was dismissed. `(a, b)` holds the sheet id (low/high
+/// 32-bit halves), `mods = 0`, no payload.
+pub const EV_SHEET_DISMISS: u32 = 327u32
+
+/// Presented native sheet changed its selected detent. `(a, b)` holds the sheet
+/// id (low/high 32-bit halves), `mods` holds the detent tag (`1` Medium,
+/// `2` Large, `3` Custom), no payload.
+pub const EV_SHEET_DETENT: u32 = 328u32
+
+/// User selected an item from a native menu anchor.
+/// `a = 0`, `b = 0`, `mods = 0`; `data` is a 12-byte `MenuAction` payload.
+pub const EV_MENU_ACTION: u32 = 329u32
+
+/// Live accessibility or appearance environment changed. `mods` holds
+/// `std.Flags8<EnvFlag>` bits, `a` holds Dynamic Type text scale in thousandths
+/// (e.g. `1000` = 1.0x), `b = 0`, no payload.
+pub const EV_ENV: u32 = 330u32
+
+/// Asynchronous background-to-main wake. `a = 0`, `b = 0`, `mods = 0`, no payload.
+pub const EV_WAKE: u32 = 331u32
+
+/// Scene foreground transition. `a = 1` when entering foreground, `0` when
+/// entering background; `b = 0`, `mods = 0`, no payload.
+pub const EV_FOREGROUND: u32 = 332u32
+
+// --- SeamFrame wire constants ---
+
+/// Little-endian magic tag `"BISM"` at byte offset 0 of every `SeamFrame`.
+pub const SEAM_MAGIC: u32 = 0x4D53_4942u32
+/// Wire format version at byte offset 4 of every `SeamFrame`.
+pub const SEAM_VERSION: u16 = 1u16
+
+/// Byte length of the fixed `EV_EDITOR_CHANGE` header preceding UTF-8 text.
+pub const EDITOR_EDIT_HEADER_BYTES: u64 = 40u64
+
+priv const SEAM_HEADER_BYTES: u64 = 24u64
+priv const SCROLL_SLOT_BYTES: u64 = 48u64
+priv const GLASS_SLOT_BYTES: u64 = 56u64
+priv const MENU_ANCHOR_HEADER_BYTES: u64 = 56u64
+priv const EDITOR_SYNC_HEADER_BYTES: u64 = 92u64
+priv const SHEET_SPEC_BYTES: u64 = 16u64
+priv const ALERT_SLOT_HEADER_BYTES: u64 = 20u64
+
+priv const SCROLL_SYNC_BYTES: u64 = 20u64
+priv const VIEWPORT_INSETS_BYTES: u64 = 20u64
+priv const MENU_ACTION_BYTES: u64 = 12u64
+
+priv const SEAM_WIRE_HAS_EDITOR: u16 = 256u16   // 1 << 8
+priv const SEAM_WIRE_HAS_SHEET: u16 = 512u16    // 1 << 9
+priv const SEAM_WIRE_HAS_ALERT: u16 = 1024u16   // 1 << 10
+
+priv const GLASS_WIRE_HAS_GROUP: u8 = 32u8      // 1 << 5
+priv const GLASS_WIRE_HAS_CLIP: u8 = 64u8       // 1 << 6
+priv const GLASS_WIRE_HAS_TINT: u8 = 128u8      // 1 << 7
+
+priv const MENU_WIRE_HAS_CLIP: u8 = 128u8       // 1 << 7
+
+priv const EDITOR_WIRE_HAS_CONTENT_TYPE: u16 = 16384u16 // 1 << 14
+priv const EDITOR_WIRE_HAS_CLIP: u16 = 32768u16         // 1 << 15
+
+priv const EDITOR_EDIT_HAS_MARKED: u32 = 1u32
+
+priv const SHEET_WIRE_HAS_CUSTOM_HEIGHT: u8 = 128u8 // 1 << 7
+
+priv const MAX_SLOT_COUNT: u64 = 65535u64
+priv const MAX_U32_U64: u64 = 0xFFFF_FFFFu64
+
+// --- Enums & bitflags ---
+
+/// Phase of a host-driven `UIScrollView` proxy reported by `EV_SCROLL_SYNC`.
+@derive(Copy, Eq, Show)
+pub enum ScrollSync.Phase {
+    Idle,
+    Dragging,
+    Decelerating,
+    Programmatic,
+}
+
+/// Phase of an interactive edge-swipe back gesture reported by `EV_NAV_BACK`.
+@derive(Copy, Eq, Show)
+pub enum NavPhase {
+    Began,
+    Changed,
+    Committed,
+    Cancelled,
+}
+
+/// Action emitted by a native editor accessory bar via `EV_EDITOR_ACTION`.
+@derive(Copy, Eq, Show)
+pub enum EditorAction {
+    Done,
+    Cancel,
+    StepMinus,
+    StepPlus,
+    ToggleSign,
+}
+
+/// Whether an editor value is secret and must be zeroized when replaced or cleared.
+@derive(Copy, Eq, Show)
+pub enum EditorPrivacy {
+    Plain,
+    Secret,
+}
+
+/// Frame-level flags carried in the `SeamFrame` header (bits `0..4`).
+/// Presence bits for `editor`, `sheet`, and `alert` are derived automatically on the wire.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum SeamFrame.Flag {
+    SyncTransaction,
+    WakeParent,
+    WakeSheet,
+    IsSheet,
+    HasEffects,
+}
+
+/// Independent behavior flags for a native scroll proxy slot.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum ScrollSlot.Flag {
+    AlwaysBounceVertical,
+    ScrollsToTop,
+    ShowIndicator,
+    Overlay,
+}
+
+/// How scrolling a `ScrollSlot` dismisses the software keyboard.
+@derive(Copy, Eq, Show)
+pub enum ScrollSlot.KeyboardDismiss {
+    Keep,
+    OnDrag,
+    Interactive,
+}
+
+/// Behavior flags for a native glass slot.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum GlassSlot.Flag {
+    Interactive,
+    Capsule,
+    BlocksScroll,
+    Prominent,
+}
+
+/// Trigger and layering flags for a native menu anchor.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum MenuAnchor.Flag {
+    PrimaryTap,
+    ContextLongPress,
+    Overlay,
+}
+
+/// Behavior and accessory flags for a positioned native text editor.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum EditorSync.Flag {
+    Secret,
+    Multiline,
+    Autocorrect,
+    Dark,
+    Overlay,
+    SelectAll,
+    AccessoryBar,
+    AccessoryStep,
+    AccessorySign,
+    AccessoryNegative,
+    ClearButton,
+}
+
+/// Supported presentation detents for a native sheet.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum SheetSpec.Detent {
+    Medium,
+    Large,
+    Custom,
+}
+
+/// Presentation flags for a native sheet.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum SheetSpec.Flag {
+    Grabber,
+    UndimmedMedium,
+    ScrollExpands,
+    GlassBackground,
+}
+
+/// Live accessibility and appearance flags carried in `EV_ENV.mods`.
+@derive(Copy, Eq, Hash, Show, std.BitFlags)
+pub enum EnvFlag {
+    ReduceMotion,
+    ReduceTransparency,
+    IncreaseContrast,
+    Dark,
+}
+
+/// Validation failure returned by `SeamFrame.encode` and `SeamState.encode`.
+@derive(Copy, Eq, Show)
+pub enum SeamError {
+    /// A slot list (`scrolls`, `glass`, or `menus`) exceeded `65535` entries.
+    TooManySlots,
+    /// A required `ui.Id` (or `MenuAnchor.scroll_slot: .Some(id)`) was `ui.Id.none()`.
+    InvalidId,
+    /// A coordinate, size, inset, radius, or font size was non-finite or out of range.
+    InvalidGeometry,
+    /// `MenuAnchor.menu_wire` exceeded `ui.MAX_MENU_WIRE_BYTES`.
+    MenuTooLarge,
+    /// `EditorSync.text` exceeded `max_bytes`, or an editor string exceeded `u32.MAX`.
+    EditorTooLarge,
+    /// `EditorSync.selection_utf16` had `from > to`.
+    InvalidSelection,
+    /// `SheetSpec` had empty `detents`, an unselected/absent `selected` detent,
+    /// `.Custom` without `custom_height`, or a non-positive `custom_height`.
+    InvalidSheet,
+    /// `AlertSlot.alert` violated `ui.Alert`'s non-empty, length, or no-NUL contract.
+    InvalidAlert,
+}
+
+// --- SeamFrame records ---
+
+/// Native `UIScrollView` proxy slot positioned in viewport points.
+@derive(Copy, Eq)
+pub struct ScrollSlot {
+    pub id: ui.Id
+    pub rect: ui.Rect
+    pub content_height: f32
+    pub offset_y: f32
+    pub offset_revision: u32 = 0u32
+    pub flags: std.Flags8<ScrollSlot.Flag> = std.Flags8.empty<ScrollSlot.Flag>()
+    pub keyboard_dismiss: ScrollSlot.KeyboardDismiss = .Keep
+    pub top_inset: f32 = 0.0
+    pub bottom_inset: f32 = 0.0
+}
+
+/// Native glass effect slot positioned in viewport points.
+@derive(Eq)
+pub struct GlassSlot {
+    pub id: ui.Id
+    /// Optional container group id; slots sharing a group merge into one glass container.
+    pub group: Option<u32> = .None
+    pub rect: ui.Rect
+    pub clip: Option<ui.Rect> = .None
+    pub corner_radius: f32 = 0.0
+    /// Optional linear sRGB tint converted to sRGB bytes during `encode`.
+    pub tint: Option<ui.Color> = .None
+    pub style: ui.GlassStyle = .Regular
+    pub appearance: ui.GlassAppearance = .Dark
+    pub flags: std.Flags8<GlassSlot.Flag> = std.Flags8.empty<GlassSlot.Flag>()
+}
+
+/// Native `UIMenu` / context-menu anchor carrying `ui.Menu` v1 wire bytes.
+@derive(Eq)
+pub struct MenuAnchor {
+    pub id: ui.Id
+    /// Optional owning `ScrollSlot.id` so the host attaches the anchor inside that scroll proxy.
+    pub scroll_slot: Option<ui.Id> = .None
+    pub rect: ui.Rect
+    pub clip: Option<ui.Rect> = .None
+    pub flags: std.Flags8<MenuAnchor.Flag> = std.Flags8.empty<MenuAnchor.Flag>()
+    /// Encoded with `ui.Menu.encode` / `ui.Menu.encode_bytes` (via `Bytes.into_vec`).
+    pub menu_wire: Vec<u8>
+}
+
+/// Revision-stamped snapshot for a positioned native `UITextField` or `UITextView`.
+/// `selection_utf16` is a half-open `(from, to)` UTF-16 code-unit range (`from <= to`).
+@derive(Eq)
+pub struct EditorSync {
+    pub id: ui.Id
+    pub revision: u64
+    pub rect: ui.Rect
+    pub clip: Option<ui.Rect> = .None
+    pub selection_utf16: (u32, u32)
+    pub max_bytes: u32 = 0x00FF_FFFFu32
+    pub font_pt: f32 = 17.0
+    pub text_color: ui.Color
+    pub tint_color: ui.Color
+    pub keyboard: ui.Keyboard = .Text
+    pub return_key: ui.ReturnKey = .Done
+    pub flags: std.Flags16<EditorSync.Flag> = std.Flags16.empty<EditorSync.Flag>()
+    pub text: str
+    pub placeholder: str = ""
+    pub content_type: Option<str> = .None
+    pub accessory_label: str = ""
+}
+
+/// Native modal sheet presentation descriptor.
+/// `id` is a monotonic non-zero token identifying the sheet instance across frames.
+@derive(Copy, Eq, Show)
+pub struct SheetSpec {
+    pub id: std.NonZeroU64
+    pub detents: std.Flags8<SheetSpec.Detent>
+    /// `.None` lets the system pick the default detent.
+    pub selected: Option<SheetSpec.Detent> = .None
+    /// Required (finite, `> 0.0`, excluding bottom safe area) when `detents` contains `.Custom`.
+    pub custom_height: Option<f32> = .None
+    pub flags: std.Flags8<SheetSpec.Flag> = std.Flags8.empty<SheetSpec.Flag>()
+}
+
+/// Native alert paired with the positive `ui.AlertId` echoed in `ui.EV_ALERT.a`.
+@derive(Eq, Show)
+pub struct AlertSlot {
+    pub id: ui.AlertId
+    pub alert: ui.Alert
+}
+
+/// Complete per-frame native UIKit seam snapshot.
+@derive(Eq)
+pub struct SeamFrame {
+    pub seq: u32
+    pub flags: std.Flags16<SeamFrame.Flag> = std.Flags16.empty<SeamFrame.Flag>()
+    pub nav_depth: u16 = 0u16
+    pub scrolls: Vec<ScrollSlot> = []
+    pub glass: Vec<GlassSlot> = []
+    pub menus: Vec<MenuAnchor> = []
+    pub editor: Option<EditorSync> = .None
+    pub sheet: Option<SheetSpec> = .None
+    pub alert: Option<AlertSlot> = .None
+}

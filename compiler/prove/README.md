@@ -5,7 +5,7 @@
 `compiler/prove` is a certificate-checking verifier, not a proof assistant. Entry points in
 `compiler/prove/verify_bir.blood` (with helpers under `compiler/prove/bir/`) share one `BirCfg` across structural/SSA/type checks, numeric
 abstract interpretation (`compiler/prove/kernel.blood`, `compiler/prove/domain.blood`),
-and ownership checks (`compiler/prove/verify_bir_own.blood`), discharging provable bounds, overflow,
+and ownership checks (`compiler/prove/verify_bir_own.blood`, helpers under `compiler/prove/own/`), discharging provable bounds, overflow,
 negation, division, and shift guards. Planning (`compiler/link/plan_unit.blood`) runs
 `infer_and_verify_unit` (`Mode.Infer`) for specializations and `plan_unit_bir`, while `Access`
 concrete planning runs `verify_unit_defer_infer` (`Mode.Check` on `has_proof_sites` plus ownership)
@@ -59,9 +59,11 @@ via `VerifiedModule.new` (immutably borrowing `BirModule` beside its private `Ow
   singleton `other` (emitting `range_empty_span()` when `whole == [k, k]`, trimming a matching
   endpoint when `whole.lo < whole.hi`, and leaving other spans unchanged) and maps `None` to
   `range_empty_span()` only for the remaining comparisons. `law_compare` in
-  `compiler/check/sig/law.blood` trims a matching `domain` endpoint for `BinOp.Ne` when
-  `domain.hi > domain.lo` and otherwise returns `None`, which `law_clauses_into` records as
-  `SigLawClause.Unread` (along with `None` from `uspan_cmp_bound`).
+  `compiler/check/sig/law.blood` returns `Some(range_empty_span())` for `BinOp.Ne` on a singleton
+  `domain` and for empty `uspan_cmp_bound` or `law_meet` results (stored as inverted
+  `SigLawClause.InSpan { lo: 1, hi: 0 }`), trims a matching `domain` endpoint for `BinOp.Ne` when
+  `domain.hi > domain.lo`, and returns `None` (`SigLawClause.Unread`) for interior `BinOp.Ne` and
+  non-relational or out-of-domain comparisons.
 
 ## Code the prover can follow
 

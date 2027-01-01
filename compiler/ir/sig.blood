@@ -29,10 +29,20 @@ pub const STD_BOX_ORIGIN: NominalOrigin = NominalOrigin { a: 0x51d3c8f6141f8595,
 /// `!range !{i64 1, i64 CAP_LIMIT}` on live length loads.
 pub const STD_NON_EMPTY_VEC_ORIGIN: NominalOrigin = NominalOrigin { a: 0x3eca5eda941c4f77, b: 0xec50a777eecc6c34 }
 
+/// `std.bytes.Bytes`'s nominal origin: authenticates `Bytes` for slice auto-borrow and
+/// `extern` out-sink checking.
+pub const STD_BYTES_ORIGIN: NominalOrigin = NominalOrigin {
+    a: 0x1a01a905cdffd750,
+    b: 0xff0d9b1366fccfcf,
+}
+
 /// std.Eq's nominal origin: what `==` and `!=` on non-scalar types dispatch to (check's
 /// eq_call and its candidate env key on it). Golden and pack give std.Eq different definition
 /// hashes but this same origin (bytes f6ec1a31ba75f009758062209f360f1c, little-endian words).
 pub const STD_EQ_ORIGIN: NominalOrigin = NominalOrigin { a: 0x09f075ba311aecf6, b: 0x1c0f369f20628075 }
+
+/// `std.Ord`'s nominal origin, minted from `("std", "Ord", 0)` under `blood.origin.v1`.
+pub const STD_ORD_ORIGIN: NominalOrigin = NominalOrigin { a: 0x51ae87ade1185193, b: 0x8b0e325829a3c3be }
 
 /// std.Iter's nominal origin: what a `for` over a cursor value steps with `next` (check's
 /// for loop and its candidate env key on it), minted from `std` and `Iter` like std.Eq's.
@@ -232,6 +242,12 @@ pub const STD_OPTION_ORIGIN: NominalOrigin = NominalOrigin { a: 0xa115d5819f7a24
 /// std.Result's nominal origin, used when a failure becomes an ordinary success/error value.
 pub const STD_RESULT_ORIGIN: NominalOrigin = NominalOrigin { a: 0x7b7fa74bd0484ae2, b: 0xe9163456e3e574c5 }
 
+/// `std.Map`'s nominal origin, minted from `("std", "Map", 0)` under `blood.origin.v1`.
+pub const STD_MAP_ORIGIN: NominalOrigin = NominalOrigin { a: 0xa1943beb41af3c90, b: 0x0cf9f9f62e95c594 }
+
+/// `std.Set`'s nominal origin, minted from `("std", "Set", 0)` under `blood.origin.v1`.
+pub const STD_SET_ORIGIN: NominalOrigin = NominalOrigin { a: 0xc48a37ade7a88416, b: 0x73d267161162a284 }
+
 /// std.Site's nominal origin: check's @caller rule keys on it (compiler/check/sig.blood), so a last
 /// parameter of this type is the one a call may fill. Minted from `std` and `Site` like
 /// std.Iter's, and pinned by caller_site_tests against the name's own derivation, so batch
@@ -323,6 +339,12 @@ pub const STD_FFI_CTX_ORIGIN: NominalOrigin = NominalOrigin {
     a: 0x719e06a0fd255b0d,
     b: 0x7b070bbcd8f4e35d,
 }
+/// `std.ffi.StringPool`'s nominal origin: authenticates `StringPool` `extern` out-sinks in
+/// `check` so unrelated single-field wrappers stay ordinary records.
+pub const STD_FFI_STRING_POOL_ORIGIN: NominalOrigin = NominalOrigin {
+    a: 0xcc78f4dbd2d7e5fe,
+    b: 0xcd974299a73f98cc,
+}
 pub const STD_FFI_CLONG_ORIGIN: NominalOrigin = NominalOrigin { a: 0x2af7555dec8a521c, b: 0xf1415da5764ea7ec }
 pub const STD_FFI_CULONG_ORIGIN: NominalOrigin = NominalOrigin { a: 0xfd7c08eaf4de2c6b, b: 0x44c5528a8ac24379 }
 pub const STD_FFI_CSIZE_ORIGIN: NominalOrigin = NominalOrigin { a: 0xbc51cb474948b718, b: 0x63a88a863c4e56ff }
@@ -387,9 +409,10 @@ pub enum SigValue {
     Unit
     Text { value: str }
     List { items: Vec<u32> }
-    /// `used_default` is true iff at least one omitted field default was imported from `ty`.
-    MakeStruct { ty: TyId, fields: Vec<u32>, used_default: bool }
-    MakeEnum { ty: TyId, variant: u32, fields: Vec<u32>, used_default: bool }
+    /// `defaulted` holds strictly increasing indices into `fields` whose omitted default was
+    /// imported from `ty`.
+    MakeStruct { ty: TyId, fields: Vec<u32>, defaulted: Vec<u32> }
+    MakeEnum { ty: TyId, variant: u32, fields: Vec<u32>, defaulted: Vec<u32> }
     Const { path: SlotPath }
     /// `[item; len]`.
     Repeat { len: u32, item: u32 }
@@ -768,15 +791,15 @@ pub struct SigLaw { clauses: Vec<SigLawClause> }
 /// `InSpan`: the clause is `self` against an integer or finite float literal (ordered operators
 /// only for floats). Unsigned values use their bits; signed and float values use the ordered
 /// representations documented on `blood.check.IntSpan`, so the clause holds exactly when
-/// `lo <= self && self <= hi` in that representation (and is false for NaN). `Unread`: any other
-/// clause (a call, `||`, `!`, float `!=`, or one that allows nothing), which only `T(x)`'s
-/// run-time check decides.
+/// `lo <= self && self <= hi` in that representation (and is false for NaN); a provably empty
+/// comparison is stored as the inverted span `lo: 1, hi: 0`. `Unread`: any other clause (a call,
+/// `||`, `!`, interior integer `!=`, or float `!=`), which only `T(x)`'s run-time check decides.
 @derive(bind.Pack, Copy)
 pub enum SigLawClause { InSpan { lo: u64, hi: u64 }, Unread }
 
 /// The domain tag every `Sig.hash` digest starts with. `sig_digest` and the store's branch-head
 /// vintage both read it, so a bump of the signature hash moves every branch head in one commit.
-pub const SIG_HASH_DOMAIN: str = "blood.sig.v18"
+pub const SIG_HASH_DOMAIN: str = "blood.sig.v19"
 
 /// Merkle hash of generics, types, node, values and the sig hashes of the types named. Not the
 /// subject hash: even two distinct definitions can share the same remembered interface.

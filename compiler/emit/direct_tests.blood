@@ -153,7 +153,7 @@ test "emit_fn_shard_count keeps a test build one module to 96 units then one sha
     assert emit_fn_shard_count(768u64, blood.drive_core.EmitPurpose.Dev) == 32u32
     assert emit_fn_shard_count(8192, .Dev) == 128
     assert emit_fn_shard_count(8193, .Dev) == 256
-    assert emit_fn_shard_count(100000, .Dev) == 256
+    assert emit_fn_shard_count(100000, .Dev) == 1024
 }
 
 test "emit_fn_shards_from_units emits one shard for a small program" {
@@ -1003,7 +1003,7 @@ test "emit_direct_runtime_ids closes over a runtime unit's private helpers" {
     for p in priv_all { assert !p.id.eq(rt_id) && !p.id.eq(helper_id) }
 }
 
-test "emit_direct_export_closure hides every transitive callee of an exported leaf" {
+test "emit_direct_export_closure_ids collects transitive DefRef.Unit closure of seed units" {
     let leaf = ed_sample_fn_unit(1131u64)?
     let mid = ed_sample_fn_unit(1132u64)?
     let deep = ed_sample_fn_unit(1133u64)?
@@ -1583,7 +1583,7 @@ priv fn ed_unproved_bounds_fn() -> compiler.BirFunction {
 /// link used to check.
 test "emit_direct_verify_unit refuses an unproved bounds claim" {
     let unit = ed_own_unit(ed_unproved_bounds_fn())?
-    unit.types = [.Unit, .Slice(2), .Scalar(.U64)]
+    unit.types = [.Unit, .Slice(2), .Scalar { scalar: .U64 }]
     assert try { let _ = emit_direct_verify_unit(move unit)?; false } catch { compiler.BodyGap { reason } => reason.starts_with("unverified BIR proof") }
 }
 
@@ -3253,7 +3253,7 @@ test "emit_scan_flags_with_held parallel borrowed misses drop stale held rows an
         let ser_path = "$dir/ser.scan"
         let par_path = "$dir/par.scan"
         let c_ser = Map.new<blood.link.UnitId, ResolvedCallee>()
-        let ser = emit_scan_flags_saved(Map.new(), prog, const_by_hash, true, emitter, 1u64, mut c_ser, true, dir, ser_path)?
+        let ser = emit_scan_flags_saved(Map.new(), mut prog, const_by_hash, true, emitter, 1u64, mut c_ser, true, dir, ser_path)?
         // Seed stale held rows that do not match any unit; verify they do not leak into the parallel scan.
         let stale = Map.new<blood.Hash, CachedUnitScan>()
         for s in 0..16u64 {
@@ -3265,7 +3265,7 @@ test "emit_scan_flags_with_held parallel borrowed misses drop stale held rows an
             })
         }
         let c_par = Map.new<blood.link.UnitId, ResolvedCallee>()
-        let par = emit_scan_flags_saved(move stale, prog, const_by_hash, true, emitter, 4u64, mut c_par, true, dir, par_path)?
+        let par = emit_scan_flags_saved(move stale, mut prog, const_by_hash, true, emitter, 4u64, mut c_par, true, dir, par_path)?
         assert par.misses == prog.units.len() && par.hits == 0u64
         assert par.flags.step_cone.len() == ser.flags.step_cone.len()
         assert par.flags.arena_cone.len() == ser.flags.arena_cone.len()
@@ -3281,9 +3281,9 @@ test "emit_scan_flags_with_held parallel borrowed misses drop stale held rows an
     }
 }
 
-/// Keying every unit across `PoolTasks` (`emit_scan_keys`) answers exactly the serial keys, refs and
+/// Keying every unit across `Tasks.Live` (`emit_scan_keys`) answers exactly the serial keys, refs and
 /// constants in unit order, and a table saved by a serial scan answers every unit of a parallel one.
-test "emit_scan_keys across PoolTasks match the serial keys, refs and constants in unit order" {
+test "emit_scan_keys across Tasks.Live match the serial keys, refs and constants in unit order" {
     provide { std.os.Libc } {
         let count: u64 = 48u64
         let src = "namespace t;\n"
@@ -3335,12 +3335,12 @@ test "emit_scan_keys across PoolTasks match the serial keys, refs and constants 
         defer { let _ = try { std.os.remove_all(dir)?; true } catch { std.os.Errno { .. } => false } }
         let path = emit_scan_file_path(dir, true)
         let c_ser = Map.new<blood.link.UnitId, ResolvedCallee>()
-        let cold = emit_scan_flags_saved(Map.new(), prog, const_by_hash, true, emitter, 1u64, mut c_ser, true, dir, path)?
+        let cold = emit_scan_flags_saved(Map.new(), mut prog, const_by_hash, true, emitter, 1u64, mut c_ser, true, dir, path)?
         assert cold.misses == n
         let held = emit_scan_file_load(path)
         assert held.len() == n
         let c_par = Map.new<blood.link.UnitId, ResolvedCallee>()
-        let warm = emit_scan_flags_saved(move held, prog, const_by_hash, true, emitter, 4u64, mut c_par, true, dir, path)?
+        let warm = emit_scan_flags_saved(move held, mut prog, const_by_hash, true, emitter, 4u64, mut c_par, true, dir, path)?
         assert warm.hits == n && warm.misses == 0u64
         assert warm.all_refs.len() == n
         for i in 0..n { assert warm.all_refs[i].len() == cold.all_refs[i].len() }
@@ -3394,7 +3394,7 @@ test "A15-P1-4: K2 build wires UnitSource trap locations under --dev, --symbols,
         assert !out_dev.stderr.contains("(expr ")
 
         let sym_bin = "$dir/trap_sym$exe_ext"
-        let rep_sym = blood.drive.tgt_run(blood.drive.tgt_inv("$dir/db_sym", blood.drive.Command.Build { entry: "t.main", out: sym_bin.clone(), symbols: true }), ws.clone())?
+        let rep_sym = blood.drive.tgt_run(blood.drive.tgt_inv("$dir/db_sym", blood.drive.Command.Build { entry: "t.main", out: sym_bin.clone(), symbols: .Full }), ws.clone())?
         assert rep_sym.code == 0u8
         let out_sym: std.sys.Output = std.sys.Process.run_status(std.sys.command(sym_bin))?
         assert out_sym.status is std.sys.Exit.Code { code: 101 }
@@ -3491,7 +3491,7 @@ test "direct verify reports unit labels and failing attached leaf index" {
         compiler.BodyGap { reason } => reason.starts_with("invalid BIR (rule ") && reason.ends_with(" in attached leaf demo.bad_leaf (#1)")
     }
     let up = ed_own_unit(ok_fn)?
-    up.types = [.Unit, .Slice(2), .Scalar(.U64)]
+    up.types = [.Unit, .Slice(2), .Scalar { scalar: .U64 }]
     up.leaves = [compiler.UnitLeaf { sym: "@bad_proof", function: compiler.BirFunction { def: 1, ..ed_unproved_bounds_fn() } }]
     assert try { let _ = emit_direct_verify_unit_in(move up, [l1], labels)?; false } catch {
         compiler.BodyGap { reason } => reason.starts_with("unverified BIR proof") && reason.ends_with(" in attached leaf demo.bad_leaf (#0)")
@@ -4537,7 +4537,7 @@ test "cross-shard global buf facts, graph key, leaf plan and shard specs match b
     }
     // Source folding, receipt specs and history rows keep plan order at every worker count.
     let rl_opt: Option<ReleaseLeafPlan> = Option.Some(rl1)
-    inp_k.locate = compiler.LocateMode.Lines
+    inp_k.locate = compiler.LocateMode.Full
     inp_k.workers = 1u64
     let empty_src = EmitSources.Attached
     let folded1 = ed_fold_shards_copy(plan.shards, inp_k.fn_units, rl_opt, empty_src, 1u64)?
@@ -5158,10 +5158,10 @@ test "direct_emit_is_optimized matches actual backend optimization flags and thr
     u.source = Option.Some(compiler.UnitSource { file: "app/main.blood", name: "app.main", line: 3u32, dir: "/work/repo" })
     let ctx = emit_direct_worker_ctx_from_table(move table)?
     let sh_unopt = emit_direct_run_bucket(ctx, DirectBucketJob {
-        bucket: ShardBucket.body(0u8), spec_digest: ed_hash(9951u64), units: [u.clone()], locate: compiler.LocateMode.Lines, optimized: false,
+        bucket: ShardBucket.body(0u8), spec_digest: ed_hash(9951u64), units: [u.clone()], locate: compiler.LocateMode.Full, optimized: false,
     })?
     let sh_opt = emit_direct_run_bucket(ctx, DirectBucketJob {
-        bucket: ShardBucket.body(0u8), spec_digest: ed_hash(9952u64), units: [u], locate: compiler.LocateMode.Lines, optimized: true,
+        bucket: ShardBucket.body(0u8), spec_digest: ed_hash(9952u64), units: [u], locate: compiler.LocateMode.Full, optimized: true,
     })?
     assert sh_unopt.ir.contains("isOptimized: false")
     assert sh_unopt.ir.contains("spFlags: DISPFlagDefinition,")
@@ -5256,20 +5256,20 @@ test "a cold cached release plan hands its buffer walk's decoded fn_units bodies
             for u in job.units { skip.insert(u.id); () }
             let row = std.mem.take<Vec<Option<blood.link.DecodedClosed>>>(mut rows[k])
             let skip_a = skip.clone()
-            let got = emit_direct_run_bucket_core(ctx, job.clone(), mut skip_a, DirectLeafPool {}, no_idxs, row.clone())?
+            let got = emit_direct_run_bucket_core(ctx, job.clone(), mut skip_a, DirectLeafPool {}, no_idxs, row.clone(), Set.new())?
             assert got.ir == want.ir && got.bytes_hex == want.bytes_hex
             if row.len() >= 2u64 {
                 let part = row.clone()
                 part[1] = Option.None
                 let skip_b = skip.clone()
-                let got_part = emit_direct_run_bucket_core(ctx, job.clone(), mut skip_b, DirectLeafPool {}, no_idxs, move part)?
+                let got_part = emit_direct_run_bucket_core(ctx, job.clone(), mut skip_b, DirectLeafPool {}, no_idxs, move part, Set.new())?
                 assert got_part.ir == want.ir && got_part.bytes_hex == want.bytes_hex
                 mixed_seen = true
             }
             let blank = job
             for i in 0..blank.units.len() { blank.units[i].unit.body = [] }
             assert (try emit_direct_run_bucket(ctx, blank.clone())).is_err()
-            let got_blank = emit_direct_run_bucket_core(ctx, move blank, mut skip, DirectLeafPool {}, no_idxs, move row)?
+            let got_blank = emit_direct_run_bucket_core(ctx, move blank, mut skip, DirectLeafPool {}, no_idxs, move row, Set.new())?
             assert got_blank.ir == want.ir && got_blank.bytes_hex == want.bytes_hex
         }
         assert mixed_seen
@@ -5788,7 +5788,7 @@ test "direct emission preserves host QuoteDef lineages across slots and validate
     }
     assert !ed_unit_input_ok(compiler.UnitInput { callees: [c_row], quotes: [compiler.UnitQuote { def: 1u32, lin: lin_a }, compiler.UnitQuote { def: 5u32, lin: lin_b }], ..base_in.clone() })
     // plan-stamps cache version/domain bumped alongside b2.shard.unit-refs.v3; stale v1 and v2 row keys miss.
-    assert EMIT_PLAN_STAMPS_DOMAIN == "k2.emit.plan-stamps.v5" && EMIT_PLAN_STAMPS_MAGIC[3] == 0x35u8 && EMIT_PLAN_REFS_KEY_DOMAIN == "k2.emit.plan-refs-key.v3"
+    assert EMIT_PLAN_STAMPS_DOMAIN == "blood.emit.plan-stamps.v6" && EMIT_PLAN_STAMPS_MAGIC[3] == 0x36u8 && EMIT_PLAN_REFS_KEY_DOMAIN == "k2.emit.plan-refs-key.v3"
     let stale_tbl = efc_sample_table(blood.drive_core.host_target_triple(), false)?
     let stale_dep = emit_shard_dep_index(stale_tbl.clone())
     let qf_id = blood.link.unit_id_name(compiler.public_symbol("blood.demo.q_plain"))

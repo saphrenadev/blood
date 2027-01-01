@@ -209,11 +209,8 @@ test "field accepts inline and capturing closures and populates View.reply" {
     ui.kit.field(mut v1, "name", "Name", f, .Dark, |move c| .Captured { tag: tag_a, change: move c })
     v1.finish_build()
     assert v1.request is .None
-    let reply1 = move v1.reply
-    match reply1 {
-        .Some(FieldMsg.Captured { tag, change }) => assert tag == 77u64 && change.text == "dog"
-        _ => assert false
-    }
+    let assert .Some(.Captured { tag: tag1, change: c1 }) = move v1.reply
+    assert tag1 == 77u64 && c1.text == "dog"
 
     let v2 = ui.View.empty<FieldMsg>(320.0, 120.0)
     v2.request = .Some(make_field_request(ui.key("other"), f.rev, "owl"))
@@ -222,11 +219,8 @@ test "field accepts inline and capturing closures and populates View.reply" {
     ui.kit.field(mut v2, "other", "Other", f, .Dark, |move c| .Inline { change: move c })
     v2.finish_build()
     assert v2.request is .None
-    let reply2 = move v2.reply
-    match reply2 {
-        .Some(FieldMsg.Inline { change }) => assert change.text == "owl"
-        _ => assert false
-    }
+    let assert .Some(.Inline { change: c2 }) = move v2.reply
+    assert c2.text == "owl"
 
     let v3 = ui.View.empty<FieldMsg>(320.0, 120.0)
     v3.request = .Some(make_field_request(ui.key("form").child("nested"), f.rev, "bat"))
@@ -235,14 +229,11 @@ test "field accepts inline and capturing closures and populates View.reply" {
     })
     v3.finish_build()
     assert v3.request is .None
-    let reply3 = move v3.reply
-    match reply3 {
-        .Some(FieldMsg.Captured { tag, change }) => assert tag == 99u64 && change.text == "bat"
-        _ => assert false
-    }
+    let assert .Some(.Captured { tag: tag3, change: c3 }) = move v3.reply
+    assert tag3 == 99u64 && c3.text == "bat"
 }
 
-@derive(Copy, std.Eq, ui.Choice)
+@derive(Copy, std.Eq, ui.tokens.Choice)
 priv enum LightChoice {
     One,
     Two,
@@ -279,20 +270,6 @@ priv fn light_contrast_app_draw(s: LightContrastApp, mut v: ui.View<LightMsg>) {
             ui.kit.empty_state(mut v, "empty", "", "EmptyTitle", "EmptyDetail", "DoAction", th, .Some(.Noop))
         })
     })
-}
-
-priv fn lin_y_rgb(r: f32, g: f32, b: f32) -> f32 {
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-priv fn wcag_ratio(a: f32, b: f32) -> f32 {
-    let hi = if a > b { a } else { b }
-    let lo = if a > b { b } else { a }
-    (hi + 0.05) / (lo + 0.05)
-}
-
-priv fn rgba_srgb_y(c: [u8; 4]) -> f32 {
-    lin_y_rgb(color.from_srgb_u8(c[0]), color.from_srgb_u8(c[1]), color.from_srgb_u8(c[2]))
 }
 
 priv fn u8_near(a: u8, b: u8, tol: u8) -> bool {
@@ -342,6 +319,43 @@ priv fn node_rect(shown: ui.engine.Shown, id: ui.Id) -> ui.Rect {
     shown.presented[ix]
 }
 
+priv fn color_rgb(c: ui.Color) -> color.Rgb {
+    color.Rgb.new(c.r, c.g, c.b)
+}
+
+priv fn fill_contrast(fill: [f32; 4], fg: [u8; 4]) -> f64 {
+    color.contrast_ratio(
+        color.Rgb.new(fill[0], fill[1], fill[2]),
+        color.Rgb.from_srgb_u8(fg[0], fg[1], fg[2]),
+    )
+}
+
+priv fn assert_heading_and_badge(
+    shown: ui.engine.Shown,
+    th: ui.Theme,
+    label: str,
+) -> ui.Color needs { std.test.Asserts } {
+    let root = ui.key("root")
+    let assert .Some(hdr_ix) = shown.find(root.child("hdr"))
+    let assert .Some(hdr_fg) = shown.style[hdr_ix].color
+    let hdr_rgb = color_rgb(hdr_fg)
+    std.test.assert_msg(hdr_fg == th.muted, "${label}: heading ink")
+    let bg_cr = color.contrast_ratio(hdr_rgb, color_rgb(th.bg))
+    let surf_cr = color.contrast_ratio(hdr_rgb, color_rgb(th.surface))
+    std.test.assert_msg(bg_cr >= 4.5, "${label}: heading bg")
+    std.test.assert_msg(surf_cr >= 4.5, "${label}: heading surface")
+    let assert .Some(ba_ix) = shown.find(root.child("card").child("b_acc").child("label"))
+    let assert .Some(ba_fg) = shown.style[ba_ix].color
+    let wash_rgb = color.Rgb.new(
+        th.surface.r * 0.86 + th.accent.r * 0.14,
+        th.surface.g * 0.86 + th.accent.g * 0.14,
+        th.surface.b * 0.86 + th.accent.b * 0.14,
+    )
+    let badge_cr = color.contrast_ratio(color_rgb(ba_fg), wash_rgb)
+    std.test.assert_msg(badge_cr >= 4.5, "${label}: badge")
+    ba_fg
+}
+
 test "light theme ui.kit surfaces, field, segments, segments_of, and empty_state keep readable contrast" {
     let w = ui.Scene.open<LightMsg>(256, 480.0, 640.0)
     w.prefer(.Instant)
@@ -352,59 +366,41 @@ test "light theme ui.kit surfaces, field, segments, segments_of, and empty_state
     let lt = ui.Theme.light()
     let root = ui.key("root")
 
-    // section_heading tracks light theme muted ink with >= 4.5:1 contrast on bg and surface.
-    let .Some(hdr_ix) = w.slab.shown.find(root.child("hdr")) else { assert false; return }
-    let .Some(hdr_fg) = w.slab.shown.style[hdr_ix].color else { assert false; return }
-    assert hdr_fg == lt.muted
-    assert wcag_ratio(lin_y_rgb(hdr_fg.r, hdr_fg.g, hdr_fg.b), lin_y_rgb(lt.bg.r, lt.bg.g, lt.bg.b)) >= 4.5
-    assert wcag_ratio(lin_y_rgb(hdr_fg.r, hdr_fg.g, hdr_fg.b), lin_y_rgb(lt.surface.r, lt.surface.g, lt.surface.b)) >= 4.5
-
-    // card: light surface (#f4f4f5) + dark text (#18181b), not 1:1.
-    let .Some(card_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, root.child("card"))) else { assert false; return }
-    let .Some(card_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "CardCopy") else { assert false; return }
-    assert fill_matches_rgb(card_fill, 244u8, 244u8, 245u8)
-    assert u8_near(card_fg[0], 24u8, 1u8) && u8_near(card_fg[1], 24u8, 1u8) && u8_near(card_fg[2], 27u8, 1u8)
-    assert wcag_ratio(lin_y_rgb(card_fill[0], card_fill[1], card_fill[2]), rgba_srgb_y(card_fg)) >= 10.0
-
-    // panel: light surface (#f4f4f5) + dark text (#18181b).
-    let .Some(panel_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, root.child("panel_wrap").child("panel"))) else { assert false; return }
-    let .Some(panel_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "PanelCopy") else { assert false; return }
-    assert fill_matches_rgb(panel_fill, 244u8, 244u8, 245u8)
-    assert u8_near(panel_fg[0], 24u8, 1u8) && u8_near(panel_fg[1], 24u8, 1u8) && u8_near(panel_fg[2], 27u8, 1u8)
-    assert wcag_ratio(lin_y_rgb(panel_fill[0], panel_fill[1], panel_fill[2]), rgba_srgb_y(panel_fg)) >= 10.0
-
-    // field: white bg (#ffffff), border from lt.border, dark text (#18181b).
+    // field border and text style track lt.border and lt.text.
     let fld_id = root.child("fld")
-    let .Some(fld_ix) = w.slab.shown.find(fld_id) else { assert false; return }
+    let assert .Some(fld_ix) = w.slab.shown.find(fld_id)
     assert w.slab.shown.style[fld_ix].border_w == 1.0 && w.slab.shown.style[fld_ix].border == .Some(lt.border)
     assert w.slab.shown.style[fld_ix].color == .Some(lt.text)
-    let .Some(fld_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, fld_id)) else { assert false; return }
-    let .Some(fld_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "Hello") else { assert false; return }
-    assert fill_matches_rgb(fld_fill, 255u8, 255u8, 255u8)
-    assert u8_near(fld_fg[0], 24u8, 1u8) && u8_near(fld_fg[1], 24u8, 1u8) && u8_near(fld_fg[2], 27u8, 1u8)
-    assert wcag_ratio(lin_y_rgb(fld_fill[0], fld_fill[1], fld_fill[2]), rgba_srgb_y(fld_fg)) >= 10.0
 
-    // segments: white track (#ffffff), light border pill (#e4e4e7), dark/muted labels.
-    let seg_id = root.child("seg")
-    let .Some(seg_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, seg_id)) else { assert false; return }
-    let .Some(pill_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, seg_id.child("rail").child("choice"))) else { assert false; return }
-    let .Some(alpha_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "Alpha") else { assert false; return }
-    let .Some(beta_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "Beta") else { assert false; return }
-    assert fill_matches_rgb(seg_fill, 255u8, 255u8, 255u8)
-    assert fill_matches_rgb(pill_fill, 228u8, 228u8, 231u8)
-    assert wcag_ratio(lin_y_rgb(pill_fill[0], pill_fill[1], pill_fill[2]), rgba_srgb_y(alpha_fg)) >= 10.0
-    assert wcag_ratio(lin_y_rgb(seg_fill[0], seg_fill[1], seg_fill[2]), rgba_srgb_y(beta_fg)) >= 5.0
+    // card/panel (#f4f4f5) and field (#ffffff) pair light fills with dark text (#18181b).
+    let surfaces: [(ui.Id, str, [u8; 3]); 3] = [
+        (root.child("card"), "CardCopy", [244u8, 244u8, 245u8]),
+        (root.child("panel_wrap").child("panel"), "PanelCopy", [244u8, 244u8, 245u8]),
+        (fld_id, "Hello", [255u8, 255u8, 255u8]),
+    ]
+    for (id, label, rgb) in surfaces {
+        let assert .Some(fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, id))
+        let assert .Some(fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, label)
+        std.test.assert_msg(fill_matches_rgb(fill, rgb[0], rgb[1], rgb[2]), "${label}: fill")
+        let dark = u8_near(fg[0], 24, 1) && u8_near(fg[1], 24, 1) && u8_near(fg[2], 27, 1)
+        std.test.assert_msg(dark, "${label}: fg")
+        std.test.assert_msg(fill_contrast(fill, fg) >= 10.0, "${label}: contrast")
+    }
 
-    // segments_of: matches light track, pill, and labels.
-    let segc_id = root.child("segc")
-    let .Some(segc_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, segc_id)) else { assert false; return }
-    let .Some(pillc_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, segc_id.child("rail").child("choice"))) else { assert false; return }
-    let .Some(one_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "One") else { assert false; return }
-    let .Some(two_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "Two") else { assert false; return }
-    assert fill_matches_rgb(segc_fill, 255u8, 255u8, 255u8)
-    assert fill_matches_rgb(pillc_fill, 228u8, 228u8, 231u8)
-    assert wcag_ratio(lin_y_rgb(pillc_fill[0], pillc_fill[1], pillc_fill[2]), rgba_srgb_y(one_fg)) >= 10.0
-    assert wcag_ratio(lin_y_rgb(segc_fill[0], segc_fill[1], segc_fill[2]), rgba_srgb_y(two_fg)) >= 5.0
+    // segments and segments_of: white track (#ffffff), light pill (#e4e4e7), dark/muted labels.
+    let seg_cases: [(str, str, str); 2] = [("seg", "Alpha", "Beta"), ("segc", "One", "Two")]
+    for (key, active, idle) in seg_cases {
+        let seg_id = root.child(key)
+        let pill_id = seg_id.child("rail").child("choice")
+        let assert .Some(seg_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, seg_id))
+        let assert .Some(pill_fill) = quad_fill_at(sh.core.fb, node_rect(w.slab.shown, pill_id))
+        let assert .Some(active_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, active)
+        let assert .Some(idle_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, idle)
+        std.test.assert_msg(fill_matches_rgb(seg_fill, 255u8, 255u8, 255u8), "${key}: track")
+        std.test.assert_msg(fill_matches_rgb(pill_fill, 228u8, 228u8, 231u8), "${key}: pill")
+        std.test.assert_msg(fill_contrast(pill_fill, active_fg) >= 10.0, "${key}: active")
+        std.test.assert_msg(fill_contrast(seg_fill, idle_fg) >= 5.0, "${key}: idle")
+    }
 
     // empty_state: dark title on white, light action button (#f4f4f5) + dark text (#18181b).
     let .Some(title_fg) = run_rgba_for(sh.core.fb, w.slab.v.decl, "EmptyTitle") else { assert false; return }
@@ -417,8 +413,8 @@ test "light theme ui.kit surfaces, field, segments, segments_of, and empty_state
     assert u8_near(title_fg[0], 24u8, 1u8) && u8_near(title_fg[1], 24u8, 1u8) && u8_near(title_fg[2], 27u8, 1u8)
     assert u8_near(detail_fg[0], 82u8, 1u8) && u8_near(detail_fg[1], 82u8, 1u8) && u8_near(detail_fg[2], 91u8, 1u8)
     assert fill_matches_rgb(act_fill, 244u8, 244u8, 245u8)
-    assert wcag_ratio(1.0, rgba_srgb_y(title_fg)) >= 10.0
-    assert wcag_ratio(lin_y_rgb(act_fill[0], act_fill[1], act_fill[2]), rgba_srgb_y(act_fg)) >= 10.0
+    assert fill_contrast([1.0, 1.0, 1.0, 1.0], title_fg) >= 10.0
+    assert fill_contrast(act_fill, act_fg) >= 10.0
 
     // Neutral badge and skeleton stay distinct from card's surface fill in light mode.
     let .Some(bn_ix) = w.slab.shown.find(root.child("card").child("b_neut")) else { assert false; return }
@@ -426,35 +422,196 @@ test "light theme ui.kit surfaces, field, segments, segments_of, and empty_state
     assert w.slab.shown.style[bn_ix].bg == .Some(lt.border) && w.slab.shown.style[bn_ix].bg != .Some(lt.surface)
     assert w.slab.shown.style[sk_ix].bg == .Some(lt.border.with_alpha(0.65))
 
-    // Light accent badge keeps >= 4.5:1 contrast (linear-light and sRGB) on its accent wash over surface.
-    let .Some(lba_lbl) = w.slab.shown.find(root.child("card").child("b_acc").child("label")) else { assert false; return }
-    let .Some(lba_fg) = w.slab.shown.style[lba_lbl].color else { assert false; return }
-    let lba_lin_y = lin_y_rgb(
-        lt.surface.r * 0.86 + lt.accent.r * 0.14,
-        lt.surface.g * 0.86 + lt.accent.g * 0.14,
-        lt.surface.b * 0.86 + lt.accent.b * 0.14,
-    )
+    // Light section_heading and accent badge keep >= 4.5:1 contrast (linear-light and sRGB).
+    let lba_fg = assert_heading_and_badge(w.slab.shown, lt, "light")
     let lba_srgb = ui.Color.over_srgb(lt.surface, lt.accent, 0.14)
-    assert wcag_ratio(lin_y_rgb(lba_fg.r, lba_fg.g, lba_fg.b), lba_lin_y) >= 4.5
-    assert wcag_ratio(lin_y_rgb(lba_fg.r, lba_fg.g, lba_fg.b), lin_y_rgb(lba_srgb.r, lba_srgb.g, lba_srgb.b)) >= 4.5
+    assert color.contrast_ratio(color_rgb(lba_fg), color_rgb(lba_srgb)) >= 4.5
 
     // Dark section_heading and dark accent badge keep >= 4.5:1 contrast.
     let wd = ui.Scene.open<LightMsg>(256, 480.0, 640.0)
     wd.prefer(.Instant)
     let shd = ui.Window.headless(.Dark)
     let _ = wd.step_with(LightContrastApp { theme: .Dark }, mut shd, ui.OutlineText {}, light_contrast_app_draw)
-    let dt = ui.Theme.dark()
-    let .Some(dhdr_ix) = wd.slab.shown.find(root.child("hdr")) else { assert false; return }
-    let .Some(dhdr_fg) = wd.slab.shown.style[dhdr_ix].color else { assert false; return }
-    assert dhdr_fg == dt.muted
-    assert wcag_ratio(lin_y_rgb(dhdr_fg.r, dhdr_fg.g, dhdr_fg.b), lin_y_rgb(dt.bg.r, dt.bg.g, dt.bg.b)) >= 4.5
-    assert wcag_ratio(lin_y_rgb(dhdr_fg.r, dhdr_fg.g, dhdr_fg.b), lin_y_rgb(dt.surface.r, dt.surface.g, dt.surface.b)) >= 4.5
-    let .Some(ba_lbl) = wd.slab.shown.find(root.child("card").child("b_acc").child("label")) else { assert false; return }
-    let .Some(ba_fg) = wd.slab.shown.style[ba_lbl].color else { assert false; return }
-    let wash_y = lin_y_rgb(
-        dt.surface.r * 0.86 + dt.accent.r * 0.14,
-        dt.surface.g * 0.86 + dt.accent.g * 0.14,
-        dt.surface.b * 0.86 + dt.accent.b * 0.14,
-    )
-    assert wcag_ratio(lin_y_rgb(ba_fg.r, ba_fg.g, ba_fg.b), wash_y) >= 4.5
+    let _ = assert_heading_and_badge(wd.slab.shown, ui.Theme.dark(), "dark")
+}
+@derive(Eq, Show)
+priv struct KitOwnedMsg {
+    label: str
+}
+
+@derive(Copy, Eq, Show)
+priv struct KitBodyFail {}
+
+priv fn draw_kit_forward_moves(_s: u64, mut v: ui.View<KitOwnedMsg>) {
+    let th = ui.tokens.Theme.Dark
+    let acc_state = ui.kit.AccordionState.new(1u64, .Single, true)
+    let _ = acc_state.open(0u64)
+    let m1 = KitOwnedMsg { label: "card" }
+    let m2 = KitOwnedMsg { label: "panel" }
+    let m3 = KitOwnedMsg { label: "toned" }
+    let m4 = KitOwnedMsg { label: "titled" }
+    let m5 = KitOwnedMsg { label: "dialog" }
+    let m6 = KitOwnedMsg { label: "drawer" }
+    let m7 = KitOwnedMsg { label: "popover" }
+    let m8 = KitOwnedMsg { label: "accordion" }
+    let m9 = KitOwnedMsg { label: "section" }
+    let m10 = KitOwnedMsg { label: "seg" }
+    v.stack("root", ui.Box.fill()) { v =>
+        let root_id = v.scope_id()
+        ui.kit.card(mut v, "c", 8.0, 4.0, 6.0, th) { v => v.button("b", "c", move m1) }
+        ui.kit.panel(mut v, "p", 8.0, 4.0, th) { v => v.button("b", "p", move m2) }
+        ui.kit.card_toned(mut v, "ct", .Default, th) { v => v.button("b", "ct", move m3) }
+        ui.kit.card_titled(mut v, "ti", "T", "S", .Elevated, th) { v => v.button("b", "ti", move m4) }
+        ui.kit.dialog(mut v, "dlg", true, "D", th, KitOwnedMsg { label: "x" }) { v =>
+            v.button("b", "d", move m5)
+        }
+        ui.kit.drawer(mut v, "drw", true, "R", th, ui.kit.DrawerSpec {}, KitOwnedMsg { label: "x" }) { v =>
+            v.button("b", "r", move m6)
+        }
+        ui.kit.popover(mut v, "pop", true, th, ui.kit.PopoverConfig {}, KitOwnedMsg { label: "x" }) { v =>
+            v.button("b", "o", move m7)
+        }
+        ui.kit.accordion(mut v, "acc", "A", true, th, KitOwnedMsg { label: "t" }) { v =>
+            v.button("b", "a", move m8)
+        }
+        ui.kit.accordion_section(mut v, "sec", "S", 0u64, acc_state, th, KitOwnedMsg { label: "t" }) { v =>
+            v.button("b", "s", move m9)
+        }
+        ui.kit.segments_shell(mut v, "seg", 2u64, 0u64, 120.0, th) { v, _w =>
+            v.button("b", "g", move m10)
+        }
+        assert v.scope_id() == root_id
+
+        // Failing inside any wrapper's body unwinds every opened Group back to `root_id`.
+        let f_card = try { ui.kit.card(mut v, "fc", 4.0, 2.0, 4.0, th) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_card && v.scope_id() == root_id
+        let f_panel = try { ui.kit.panel(mut v, "fp", 4.0, 2.0, th) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_panel && v.scope_id() == root_id
+        let f_toned = try { ui.kit.card_toned(mut v, "fct", .Subtle, th) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_toned && v.scope_id() == root_id
+        let f_titled = try { ui.kit.card_titled(mut v, "fti", "T", "", .Outlined, th) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_titled && v.scope_id() == root_id
+        let f_dlg = try { ui.kit.dialog(mut v, "fdlg", true, "D", th, KitOwnedMsg { label: "x" }) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_dlg && v.scope_id() == root_id
+        let f_drw = try { ui.kit.drawer(mut v, "fdrw", true, "R", th, ui.kit.DrawerSpec { edge: .Right }, KitOwnedMsg { label: "x" }) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_drw && v.scope_id() == root_id
+        let f_pop = try { ui.kit.popover(mut v, "fpop", true, th, ui.kit.PopoverConfig {}, KitOwnedMsg { label: "x" }) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_pop && v.scope_id() == root_id
+        let f_acc = try { ui.kit.accordion(mut v, "facc", "A", true, th, KitOwnedMsg { label: "t" }) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_acc && v.scope_id() == root_id
+        let f_sec = try { ui.kit.accordion_section(mut v, "fsec", "S", 0u64, acc_state, th, KitOwnedMsg { label: "t" }) { _v => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_sec && v.scope_id() == root_id
+        let f_seg = try { ui.kit.segments_shell(mut v, "fseg", 2u64, 1u64, 120.0, th) { _v, _w => fail KitBodyFail {} }; false } catch { KitBodyFail {} => true }
+        assert f_seg && v.scope_id() == root_id
+    }
+}
+
+test "ui.kit container wrappers forward owned moves and unwind groups on fail" {
+    let w = ui.Scene.open<KitOwnedMsg>(256, 640.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(0u64, mut sh, ui.OutlineText {}, draw_kit_forward_moves)
+    let root = ui.key("root")
+    assert w.slab.shown.find(root.child("dlg").child("center").child("middle").child("panel").child("b")) is .Some(_)
+    assert w.slab.shown.find(root.child("drw").child("anchor").child("panel").child("b")) is .Some(_)
+    assert w.slab.shown.find(root.child("pop").child("frame").child("middle").child("panel").child("b")) is .Some(_)
+    assert w.slab.shown.find(root.child("acc").child("body").child("b")) is .Some(_)
+    assert w.slab.shown.find(root.child("sec").child("body").child("b")) is .Some(_)
+    assert w.slab.shown.find(root.child("seg").child("items").child("b")) is .Some(_)
+}
+
+@derive(Copy, Eq)
+priv enum ProbeMsg { Hit, Close }
+
+@derive(Copy)
+priv struct ProbeApp { hits: u64 = 0u64 }
+
+priv fn probe_on(mut s: ProbeApp, move msg: ProbeMsg, move cmds: ui.Cmds<ProbeMsg>) -> ui.Cmds<ProbeMsg> {
+    if msg is .Hit { s.hits += 1u64 }
+    cmds
+}
+
+priv fn probe_texts(mut v: ui.View<ProbeMsg>, count: u64) {
+    for _ in 0u64..count {
+        v.text("t", "x", ui.StyleId.none())
+    }
+}
+
+priv fn attach_wheel_hit(mut v: ui.View<ProbeMsg>) {
+    v.on_input { move e => if e.kind is .Wheel { .Send(ProbeMsg.Hit) } else { .Pass } }
+}
+
+priv fn draw_probe_panel(_s: ProbeApp, mut v: ui.View<ProbeMsg>) {
+    ui.kit.panel(mut v, "root", 4.0, 0.0, .Dark) { mut v => probe_texts(mut v, 200u64) }
+    attach_wheel_hit(mut v)
+}
+
+priv fn draw_probe_accordion(_s: ProbeApp, mut v: ui.View<ProbeMsg>) {
+    ui.kit.accordion(mut v, "root", "A", true, .Dark, .Close) { mut v => probe_texts(mut v, 200u64) }
+    attach_wheel_hit(mut v)
+}
+
+priv fn draw_probe_siblings(_s: ProbeApp, mut v: ui.View<ProbeMsg>) {
+    let acc_state = ui.kit.AccordionState.new(1u64, .Single, true)
+    let _ = acc_state.open(0u64)
+    v.stack("root", ui.Box.fill()) { mut v =>
+        ui.kit.card(mut v, "c", 4.0, 0.0, 4.0, .Dark) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.card_toned(mut v, "ct", .Subtle, .Dark) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.card_titled(mut v, "cti", "T", "", .Outlined, .Dark) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.accordion_section(mut v, "sec", "S", 0u64, acc_state, .Dark, .Close) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.segments_shell(mut v, "seg", 2u64, 0u64, 120.0, .Dark) { mut v, _w => probe_texts(mut v, 200u64) }
+        ui.kit.dialog(mut v, "dlg", true, "D", .Dark, .Close) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.drawer(mut v, "drw", true, "R", .Dark, ui.kit.DrawerSpec {}, .Close) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.popover(mut v, "pop", true, .Dark, ui.kit.PopoverConfig {}, .Close) { mut v => probe_texts(mut v, 200u64) }
+        let top_st = v.style(ui.Style { overlay: true, blocks_input: true })
+        v.col("hit", ui.Box { style: top_st, w: .Fill, h: .Fill }) { mut v => probe_texts(mut v, 200u64) }
+        attach_wheel_hit(mut v)
+    }
+}
+
+priv fn draw_probe_dialog_inner(_s: ProbeApp, mut v: ui.View<ProbeMsg>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        ui.kit.card(mut v, "bg", 4.0, 0.0, 4.0, .Dark) { mut v => probe_texts(mut v, 200u64) }
+        ui.kit.dialog(mut v, "dlg", true, "D", .Dark, .Close) { mut v =>
+            v.col("hit", ui.Box { w: .Fill, h: .Fixed(120.0) }) { mut v => probe_texts(mut v, 200u64) }
+            attach_wheel_hit(mut v)
+        }
+    }
+}
+
+priv fn run_wheel_probe(cap: u64, x: f32, y: f32, draw: (ProbeApp, mut ui.View<ProbeMsg>) -> ()) -> (u64, u64, u64) {
+    let app = ProbeApp {}
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<ProbeMsg>(cap, 400.0, 300.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    let decl_n = w.slab.v.decl.len()
+    w.input_with(mut app, ui.Input.Wheel { x, y, dy: 24.0 }, draw, probe_on)
+    (decl_n, app.hits, w.last_probe_nodes)
+}
+
+test "ui.kit container wrappers preserve event-probe pruning" {
+    let (pd, ph, pp) = run_wheel_probe(512u64, 50.0, 50.0, draw_probe_panel)
+    std.test.assert_eq("panel decl", pd, 201u64)
+    std.test.assert_eq("panel hits", ph, 1u64)
+    std.test.assert_eq("panel probe nodes", pp, 1u64)
+
+    let (ad, ah, ap) = run_wheel_probe(512u64, 50.0, 50.0, draw_probe_accordion)
+    assert ad > 200u64
+    std.test.assert_eq("accordion hits", ah, 1u64)
+    std.test.assert_eq("accordion probe nodes", ap, 1u64)
+
+    // All remaining eight wrappers prune their bodies (and inner containers) as off-trail siblings:
+    // 1 root + 8 wrapper outer nodes + 1 hit node = 10 declared nodes.
+    let (sd, sh_hits, sp) = run_wheel_probe(2560u64, 200.0, 150.0, draw_probe_siblings)
+    assert sd > 1800u64
+    std.test.assert_eq("siblings hits", sh_hits, 1u64)
+    std.test.assert_eq("siblings probe nodes", sp, 10u64)
+
+    // A probe targeting a node inside dialog still enters all four dialog boundaries
+    // while pruning the 200-node sibling card and the target's own 200 children.
+    let (dd, dh, dp) = run_wheel_probe(1024u64, 200.0, 170.0, draw_probe_dialog_inner)
+    assert dd > 400u64
+    std.test.assert_eq("dialog inner hits", dh, 1u64)
+    assert dp < 20u64
 }

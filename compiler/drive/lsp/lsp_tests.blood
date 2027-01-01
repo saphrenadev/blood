@@ -2184,6 +2184,8 @@ test "lsp_backend: overlays never replace cached external dependencies under .bl
         let dep_rel = ".blood/pkgs/$dep_hex/src/dep.blood"
         let dep_cache_file = "$pkg_cache/$dep_hex/src/dep.blood"
         std.os.mkdir_all("$root/src")?
+        // External package caches must stay private even with a group-writable umask.
+        std.os.mkdir(pkg_cache, 0o700)?
         std.os.mkdir_all("$pkg_cache/$dep_hex/src")?
         let local_disk = "namespace app;\npub fn main() -> u8 { 0 }\n"
         let local_ov = "namespace app;\npub fn main() -> u8 { 1 }\n"
@@ -5280,7 +5282,7 @@ test "lsp_backend: trait impl symbol labels, workspace ranking, and stale open o
             pub trait Show { fn show(x: Self) -> u64 }
             pub struct Line { pub n: u64 }
             impl Show for Line { fn show(x: Self) -> u64 { x.n } }
-            pub trait Hide {}
+            priv trait Hide {}
             priv impl Hide for Line {}
             """
         let b_v1 = "pub fn first() -> u64 { 1 }\npub fn second() -> u64 { 2 }\n"

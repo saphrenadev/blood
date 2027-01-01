@@ -3,6 +3,18 @@
 /// declarations in shipped std/ and compiler/), #17 (shim ratchet), and #18 (docs drift).
 namespace bdev;
 
+/// Whether a single `\r`-stripped `.blood` line matches check #9b (line-1 shebang, Python
+/// subprocess spawn including inside `${...}` holes, or inline heredoc/`-c`, skipping comments).
+priv fn kaizen_py_guard_blood_line_hits(line: str, is_first_line: bool) -> bool {
+    let b: [u8] = line
+    if py_blood_raw_line_hits(b, is_first_line) { return true }
+    let st: KzLexState = kz_lex_state()
+    let holes: Vec<std.bytes.Bytes> = []
+    let (top, top_has_py, hole_hit) = py_lex_blood_line(mut st, b, mut holes)
+    if hole_hit || py_drain_holes(mut holes) { return true }
+    top_has_py && py_match_blood_spawn(top.view_of())
+}
+
 priv fn pt_git(root: str, args: [str]) needs { std.sys.Process } {
     assert kaizen_exec("git", args, root).code == 0u64
 }
@@ -629,7 +641,7 @@ test "check 14 counts call variants, skips comments and non-calls, and enforces 
 
         // git grep exit 2 fails closed with exit 2 even under --warn-only.
         let warn: KaizenFlags = KaizenFlags { strict: false, warn_only: true, leaks_only: false }
-        let (code, err): (u8, str) = provide { PtFailGrepProcess("compiler/llvm/"), std.sys.Stdio.Capture } {
+        let (code, err): (u8, str) = provide { std.sys.Env.Test, PtFailGrepProcess("compiler/llvm/"), std.sys.Stdio.Capture } {
             let c: u8 = kaizen_run(root, warn)
             (c, std.sys.Stdio.Capture.stderr_text() ?? "")
         }
@@ -1349,7 +1361,8 @@ test "bdev.kaizen check 18 handles clean tree, skips without docs/README.md, and
         pt_write("${root}/docs/guide/topics.tsv", "x\t10\tX\tAll about x\n")?
         let t4: KaizenTally = kaizen_tally()
         assert kaizen_check_docs_drift(mut t4, root) is .Some(_)
-        assert t4.failed > 0u64
+        assert t4.failed == 0u64 && t4.reported == 0u64
+        assert t4.out.contains("warn docs size budget (2 item(s))\n")
         assert t4.out.contains("docs/a.md: 26 bytes (cap 10)\n")
         assert t4.out.contains("gen-guide: x: 86 bytes exceeds max_bytes 10\n")
 
@@ -1366,6 +1379,20 @@ test "bdev.kaizen check 18 handles clean tree, skips without docs/README.md, and
         assert kaizen_check_docs_drift(mut t6, root) is .Some(_)
         assert t6.failed == 1u64
         assert t6.out.contains("docs/gone.md: has a size cap but no page\n")
+
+        // Missing and malformed tools/docs-budget.tsv rows stay hard failures on an otherwise clean repo.
+        pt_write("${root}/tools/docs-budget.tsv", "# cap\ndocs/README.md\t100\ndocs/guide/README.md\t100\npkg/README.md\t100\n")?
+        let t7: KaizenTally = kaizen_tally()
+        assert kaizen_check_docs_drift(mut t7, root) is .Some(_)
+        assert t7.failed == 1u64
+        assert t7.out.contains("docs/a.md: no size cap in tools/docs-budget.tsv\n")
+        for bad_row in ["docs/a.md\t100\textra", "docs/a.md\tabc", "docs/a.md 100"] {
+            pt_write("${root}/tools/docs-budget.tsv", "# cap\ndocs/README.md\t100\n${bad_row}\ndocs/guide/README.md\t100\npkg/README.md\t100\n")?
+            let tbad: KaizenTally = kaizen_tally()
+            assert kaizen_check_docs_drift(mut tbad, root) is .Some(_)
+            assert tbad.failed == 1u64
+            assert tbad.out.contains("tools/docs-budget.tsv:3: malformed row")
+        }
 
         pt_drift_reset(root)?
         pt_write("${root}/docs/a.md", "")?
@@ -1675,18 +1702,14 @@ test "bdev.kaizen check 18 checks guide fences, includes, topics.tsv, packages, 
     }
 }
 
-test "bdev.kaizen usage declares checks 1 through 14 and 16 through 22" {
-    let want_all: Vec<u64> = [
-        1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64,
-        11u64, 12u64, 13u64, 14u64, 16u64, 17u64, 18u64, 19u64, 20u64, 21u64, 22u64,
-    ]
+test "bdev.kaizen usage declares checks 1 through 5, 7 through 14, and 16 through 23" {
     let want_pub: Vec<u64> = [
         1u64, 2u64, 3u64, 4u64, 5u64, 7u64, 8u64, 9u64, 10u64,
-        11u64, 12u64, 13u64, 14u64, 16u64, 17u64, 18u64, 19u64, 20u64, 21u64, 22u64,
+        11u64, 12u64, 13u64, 14u64, 16u64, 17u64, 18u64, 19u64, 20u64, 21u64, 22u64, 23u64,
     ]
     let usage: str = kaizen_usage()
     let got: Vec<u64> = pt_check_numbers(usage)
-    assert got == want_pub || got == want_all
+    assert got == want_pub
     assert pt_has_check_label(usage, "9b. ")
     assert pt_has_check_label(usage, "9c. ")
 }

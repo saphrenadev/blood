@@ -290,7 +290,7 @@ test "format round trips compiler and standard library sources" {
         ]
         {
             let src = std.sys.Fs
-                .read_text(std.path.join(blood.parse_repo_root(), path))?
+                .read_text(std.path.join(std.os.env("BLOOD_REPO_ROOT") ?? ".", path))?
             let out = format_source(src)?
             assert out.ends_with("\n") && !out.ends_with("\n\n")
             assert !out.contains("fn\n    fails(")

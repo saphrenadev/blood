@@ -549,8 +549,6 @@ test "a K2 sysroot refuses an inline test declaration in shipped std and skips *
         std.sys.Fs.remove("${src}/std/inline.blood")?
         std.sys.Fs.remove("${src}/std/asserts.blood")?
         std.sys.Fs.write("${src}/std/inline_tests.blood", std.bytes.of_str("namespace std;\ntest \"allowed\" { assert true }\n"))?
-        // Keep explicit non-.Test batch so inline_tests.blood reaches seal's std_store_ships filter.
-        std.sys.Fs.write("${src}/std/package.blood", std.bytes.of_str("Package { name: \"std\", trust: .Std, batches: [Batch { name: \"std\", include: [\"std/lib.blood\", \"std/inline_tests.blood\"] }] }\n"))?
         assert !std_store_ships("std/inline_tests.blood")
         assert build_query_std_in(mut disk, src, "$dir/sysroot", env)?.code == 0u8
         k2_test_thaw("$dir/sysroot")
@@ -3672,7 +3670,8 @@ test "mounted std-store preserves service_ops for {op} derives across QueryStd.s
             pub enum Flag { On, Off }
             pub trait Tag { fn tag(x: Self) -> u64; }
             impl Tag for u64 { fn tag(x: u64) -> u64 { x } }
-            priv impl Tag for u32 { fn tag(x: u32) -> u64 { 0 } }
+            priv struct Secret {}
+            priv impl Tag for Secret { fn tag(x: Secret) -> u64 { 0 } }
             priv fn compact_for_fill() {}
             pub struct Level {}
             pub fn Level.as_str() {}
@@ -3779,7 +3778,7 @@ test "mounted std-store preserves service_ops for {op} derives across QueryStd.s
             "pub fn compact_for_fill() {}\n",
             "namespace Level\npub fn as_str() {}\n",
             "@derive(Eq)\npub enum Error { Bad }\n",
-            "namespace std\npub fn Tag_for_u32() {}\n",
+            "namespace std\npub fn Tag_for_Secret() {}\n",
         ] {
             let ok_unit = blood.ingest.SourceUnit {
                 path: "app/ok.blood", batch: "app", text: ok_src.clone(),

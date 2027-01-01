@@ -101,11 +101,13 @@ pub struct Candidate {
     pkgs: Vec<blood.PkgMeta> = []
     rule: CommitRule = CommitRule.WhenClean
     priv projection_meta: Option<ProjectionMeta> = .None
-    /// Per-file surface-reference summaries captured on a clean, unseeded `WhenClean` stage.
+    /// Per-file surface-reference summaries captured on a clean, unseeded `WhenClean` stage or
+    /// clean `WhenClean` checkout bind (covering only the rebound delta files in the latter case).
     priv file_refs: Option<Vec<FileSurfaceRefs>> = .None
 }
 
-/// Take the per-file surface-reference summaries captured by a clean, unseeded `WhenClean` stage.
+/// Take the per-file surface-reference summaries captured by a clean, unseeded `WhenClean` stage
+/// or clean `WhenClean` checkout bind.
 pub fn Candidate.take_file_refs(mut c: Candidate) -> Option<Vec<FileSurfaceRefs>> {
     std.mem.replace(mut c.file_refs, .None)
 }
@@ -279,6 +281,39 @@ priv fn sv3_ensure_staged(mut staged: Sv3StagedFiles, infos: Vec<M1FileInfo>) {
 
 priv fn sv3_blocks_stage(faults: Vec<LocatedFault>) -> bool {
     has_duplicate_declaration(faults) || has_external_foreign_ns_fault(faults)
+}
+
+priv fn record_shadow_file_keys(
+    ix: NameIndex,
+    path: str,
+    keys: [BindKey],
+    mut out: Set<Lineage>,
+) {
+    for k in keys {
+        if k is .Item { scope: .Public, .. }
+            && ix.entries.get_view(k) is .Some(entry)
+            && UnitOrigin.path(entry.owner) == path
+        {
+            let _ = out.insert(entry.lineage)
+        }
+    }
+}
+
+/// Refresh `ix.shadow_lineages` from `IngestDelta.shadow_paths` so projection keeps every file's
+/// own qualified pins ahead of ephemeral synthetic overlay bindings.
+priv fn sync_shadow_lineages(mut ix: NameIndex, shadow_paths: [str]) {
+    if shadow_paths.len() == 0 && ix.shadow_lineages.len() == 0 { return }
+    let next: Set<Lineage> = Set.new<Lineage>()
+    for path in shadow_paths {
+        if path == "" { continue }
+        if ix.by_file.get_view(path) is .Some(keys) {
+            record_shadow_file_keys(ix, path, keys.view_of(), mut next)
+        }
+        if ix.synth_by_file.get_view(path) is .Some(keys) {
+            record_shadow_file_keys(ix, path, keys.view_of(), mut next)
+        }
+    }
+    ix.shadow_lineages = move next
 }
 
 priv fn sv3_clear_restage_tables(mut ix: NameIndex) {
@@ -996,7 +1031,7 @@ priv fn sv3_bind_m2(
             let digests = fb_info_digests(infos)
             frozen_m2_par_inner_list(
                 units, ix, dot_ix, own_lins, fb_info_pins(infos), digests.view_of(),
-                workers, false, trusts, hints, fallback, keep_file_refs,
+                workers, trusts, hints, fallback, keep_file_refs,
             )
         }
     }
@@ -1247,6 +1282,7 @@ priv fn stage_seeded_once(delta: IngestDelta, rule: CommitRule, workers: u64, mo
     )
     let own_lins = move admit.own_lins
     let claims = move admit.claims
+    sync_shadow_lineages(mut ix, delta.shadow_paths.view_of())
     let stale_std_shadows = sv3_check_partial_invalidation(
         ix, infos, delta, op_order, diff, rem.before_pkgs, pkgs, rem.before_trait_outputs,
         rem.before_service_ops, admit.file_only_flipped, admit.vis_only_keys, mut staged, flags,
@@ -1266,6 +1302,7 @@ priv fn stage_seeded_once(delta: IngestDelta, rule: CommitRule, workers: u64, mo
         derived.synth, derived.children, derived.expand_memo, stale_std_shadows,
         pkgs, mut move_list, mut staged, flags, workers,
     )?
+    sync_shadow_lineages(mut ix, delta.shadow_paths.view_of())
     let _ = blood.drive_core.advance_span(mut prof, mut phase, .StageBind)
     let assumed_keys: Vec<BindKey> = match meta {
         .Projection { assumed_public, .. } if assumed_public.len() > 0 => push_assumed_public(mut ix, assumed_public.view_of())
@@ -1419,7 +1456,7 @@ priv fn sv3_stage_file(
         }
         moves.push(Move.Set { binding: Binding {
             name: it.store_name, lineage: it.lineage, form: sf_key, facts,
-            targets: it.sealed.targets, def: it.def_h,
+            targets: it.targets, def: it.def_h,
             text: text_opt, realm, path: b.path.clone(),
         } })
         continue
@@ -1479,7 +1516,7 @@ priv fn sv3_stage_files_par(
         if c + 1u64 < width && acc * width >= (c + 1u64) * total_items { c += 1 }
     }
     let all: [StageChunk] = chunks.view_of_mut()
-    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.tasks.Tasks = std.tasks.Tasks.Live } {
         std.tasks.par_for_chunks_mut<StageChunk>(mut all, 1, |_c: u64, mut part: [StageChunk]| -> () {
             for chunk in mut part { sv3_stage_chunk(mut chunk) }
         })

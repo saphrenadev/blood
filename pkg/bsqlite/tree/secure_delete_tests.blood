@@ -267,7 +267,7 @@ priv fn sd_trial(setup: SdSetup, mut t: std.Tape) -> Option<str> needs { std.sys
     defer std.r#test.TempDir.close_quiet(move tmp)
     let dir = std.r#test.TempDir.path(tmp)
     let path = "$dir/s.db"
-    let db = Database.open_rw(path)?
+    let db = Database.open(path, mode: .Write { create_parents: true })?
     defer Database.close(move db)
     let _ = db.exec("PRAGMA page_size = ${setup.size}; PRAGMA synchronous = OFF; PRAGMA bsqlite_fast_paths = ${if setup.fast_paths { "on" } else { "off" }}")?
     let _ = db.exec("PRAGMA secure_delete = ${secure_delete_number(setup.setting)}")?
